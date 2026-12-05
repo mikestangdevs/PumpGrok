@@ -2,18 +2,19 @@
 
 Install path on the always-on box, user `hypermike`:
 
-`~/crypto-bot/hlpaper`
+`~/crypto-bot/hlpaper-run/src-repo/hlpaper`
 
-That directory sits next to `~/crypto-bot/paper-run`. This tree is the
-project root (the folder that contains `pyproject.toml`). Nothing in this
-repository starts the service. The steps below are what to run on that box.
+That directory is the project root (the folder that contains
+`pyproject.toml`), under `~/crypto-bot` beside `~/crypto-bot/paper-run`.
+Nothing in this repository starts the service. The steps below are what to
+run on that box.
 
 ## Install
 
 ```
 mkdir -p ~/crypto-bot
-# copy or clone this project so the files land in ~/crypto-bot/hlpaper
-cd ~/crypto-bot/hlpaper
+# copy or clone this project so the files land in ~/crypto-bot/hlpaper-run/src-repo/hlpaper
+cd ~/crypto-bot/hlpaper-run/src-repo/hlpaper
 python3 -m venv .venv
 .venv/bin/pip install -e .
 mkdir -p var
@@ -30,7 +31,7 @@ Do not commit that directory.
 
 ```
 mkdir -p ~/.config/systemd/user
-cp ~/crypto-bot/hlpaper/deploy/hlpaper.service ~/.config/systemd/user/hlpaper.service
+cp ~/crypto-bot/hlpaper-run/src-repo/hlpaper/deploy/hlpaper.service ~/.config/systemd/user/hlpaper.service
 systemctl --user daemon-reload
 systemctl --user enable --now hlpaper.service
 systemctl --user status hlpaper.service
@@ -38,9 +39,12 @@ systemctl --user status hlpaper.service
 
 The unit runs:
 
-`python -m hlpaper run --mode paper --config config/default.yaml`
+`python -m hlpaper --config config/default.yaml run --mode paper`
 
-Working directory is `~/crypto-bot/hlpaper`. The unit has no key material.
+Working directory is `~/crypto-bot/hlpaper-run/src-repo/hlpaper`. The unit has no key material.
+`Restart=always` matches the pumpgrok-paper unit. The same flags are accepted
+before or after the subcommand, so `run --config config/default.yaml` does
+not crash-loop.
 
 Linger, if the process should stay up without a login session:
 
@@ -54,7 +58,7 @@ sudo loginctl enable-linger hypermike
 systemctl --user stop hlpaper.service
 systemctl --user start hlpaper.service
 systemctl --user status hlpaper.service
-~/crypto-bot/hlpaper/deploy/status.sh
+~/crypto-bot/hlpaper-run/src-repo/hlpaper/deploy/status.sh
 ```
 
 `status.sh` prints process up or down, uptime, whether the kill file is
@@ -65,7 +69,7 @@ stored in the ledger.
 Logs:
 
 ```
-tail -f ~/crypto-bot/hlpaper/var/hlpaper.log
+tail -f ~/crypto-bot/hlpaper-run/src-repo/hlpaper/var/hlpaper.log
 journalctl --user -u hlpaper.service -f
 ```
 
@@ -77,7 +81,7 @@ sample. They are not orders.
 ## Kill switch
 
 ```
-touch ~/crypto-bot/hlpaper/var/KILL
+touch ~/crypto-bot/hlpaper-run/src-repo/hlpaper/var/KILL
 ```
 
 On the next cycle the process sets halt `kill`, walks the book to flatten
@@ -86,7 +90,7 @@ open paper positions, and does not open new ones. It stays running so
 next cycle, unless a daily-loss halt is also in force.
 
 ```
-rm ~/crypto-bot/hlpaper/var/KILL
+rm ~/crypto-bot/hlpaper-run/src-repo/hlpaper/var/KILL
 ```
 
 `systemctl --user stop hlpaper.service` stops the process without flattening.
@@ -96,7 +100,7 @@ ledger.
 ## Report
 
 ```
-cd ~/crypto-bot/hlpaper
+cd ~/crypto-bot/hlpaper-run/src-repo/hlpaper
 .venv/bin/python -m hlpaper report
 ```
 

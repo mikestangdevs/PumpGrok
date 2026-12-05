@@ -1,0 +1,31 @@
+{
+  "task_id": "hlpaper-levels",
+  "receipt_task_id": "hlpaper-levels",
+  "bot": "bot-02-risk",
+  "branch": "cursor/hlpaper-levels-42c8",
+  "approved_by": "pending-human-review",
+  "status": "Not approved. Pending human review.",
+  "purpose": "Add a paper CPI/FOMC entry freeze from a checked-in calendar. config_version is 2026-12-05.3. NFP is logged and does not gate.",
+  "rollback_plan": "Revert the commit. Paper sqlite under hlpaper/var is gitignored. Open positions are not flattened by this gate.",
+  "commands": [
+    {
+      "cmd": "cd /workspace && /tmp/hlvenv/bin/ruff check hlpaper && /tmp/hlvenv/bin/ruff format --check hlpaper && cd /workspace/hlpaper && /tmp/hlvenv/bin/pytest -q --tb=line",
+      "exit_code": 0,
+      "id": "ruff-pytest",
+      "log": "ruff check passed. ruff format --check passed. pytest: 57 passed."
+    }
+  ],
+  "claims": [
+    {
+      "claim": "ruff check and ruff format --check on hlpaper exited 0.",
+      "evidence_command_index": 0
+    },
+    {
+      "claim": "The hlpaper pytest suite exited 0 (57 passed), covering the inclusive E-60 to E+60 window, winter and summer ET conversion, NFP tagging without a gate, an open stop left in place, and the empty or short calendar warning.",
+      "evidence_command_index": 0
+    }
+  ],
+  "unverified": [
+    "No new public-API paper cycle was run for this commit. hlpaper status on 2026-12-05 printed macro_next: FOMC 2026-12-09T19:00:00Z / 2026-12-09T13:00:00-06:00 CT gate, with no calendar warning."
+  ]
+}

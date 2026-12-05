@@ -15,25 +15,30 @@ def okx_url(family: str) -> str:
     return OKX_LIQUIDATION_URL + query
 
 
-def liquidation_notional(payload: object, now_ms: int, window_ms: int) -> Decimal:
+def liquidation_notional(payload: object, now_ms: int, window_ms: int) -> tuple[Decimal, int]:
+    """Notional and print count inside the window. Both are zero when the payload is empty."""
     if not isinstance(payload, dict):
-        return ZERO
+        return ZERO, 0
     data = payload.get("data")
     if not isinstance(data, list):
-        return ZERO
+        return ZERO, 0
     total = ZERO
+    count = 0
     for item in data:
         if not isinstance(item, dict):
             continue
         details = item.get("details")
         if not isinstance(details, list):
             continue
-        total += _details(details, now_ms, window_ms)
-    return total
+        part, part_n = _details(details, now_ms, window_ms)
+        total += part
+        count += part_n
+    return total, count
 
 
-def _details(details: list[object], now_ms: int, window_ms: int) -> Decimal:
+def _details(details: list[object], now_ms: int, window_ms: int) -> tuple[Decimal, int]:
     total = ZERO
+    count = 0
     for detail in details:
         if not isinstance(detail, dict):
             continue
@@ -44,4 +49,5 @@ def _details(details: list[object], now_ms: int, window_ms: int) -> Decimal:
         if ts > now_ms + 60_000 or now_ms - ts > window_ms:
             continue
         total += abs(d(detail["bkPx"]) * d(detail["sz"]))
-    return total
+        count += 1
+    return total, count

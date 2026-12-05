@@ -20,7 +20,12 @@ from .errors import DataError
 from .filters import assess
 from .funding import funding_payment, hours_due, rates_by_hour
 from .ledger import Ledger
+from .levels.context import into_level
+from .levels.feed import LevelCache
+from .levels.orders import adjusted_plan
+from .levels.run import record_levels
 from .liquidations import liquidation_notional, okx_url
+from .macro import apply_macro, skip_reason
 from .margin import liquidation_price
 from .models import Assessment, Asset, Book, Candle, Level, Position
 from .parse import (
@@ -84,6 +89,10 @@ class App:
     prev_oi: dict[str, Decimal] = field(default_factory=dict)
     freeze_until_ms: int = 0
     whales: WhaleBook = field(default_factory=WhaleBook)
+    level_cache: LevelCache = field(default_factory=LevelCache)
+    clusters: dict[str, Decimal | None] = field(default_factory=dict)
+    liq_families: dict[str, tuple[Decimal, int]] = field(default_factory=dict)
+    paths: dict[tuple[int, str, int], tuple[Decimal, Decimal]] = field(default_factory=dict)
 
 
 def boot(cfg: Settings, source: Source, ledger: Ledger, kill_path: Path) -> App:
@@ -114,7 +123,7 @@ def note_config_hash(ledger: Ledger, version: str, config_hash: str) -> None:
         return
     if prev != config_hash:
         log.warning(
-            "config_version %s file bytes changed; bump config_version before reading a new sample",
+            "config_version %s trading hash changed; bump config_version",
             version,
         )
 
@@ -156,7 +165,9 @@ def run_cycle(app: App, now: datetime) -> None:
     else:
         _entries(app, states, now_ms, ts, marks)
     _save_books(app)
+    _track_paths(app, states, now_ms)
     _poll_whales(app, states, now_ms, ts)
+    _update_levels(app, states, now_ms, ts)
     _snapshots(app, states, now_ms, ts, marks)
     _remember(app, states)
     app.ledger.commit()
@@ -242,13 +253,17 @@ def _coin_states(
         if not candles:
             log.warning("stale coin=%s candles unavailable", asset.name)
             continue
-        view = assess(
-            candles,
-            asset.funding,
-            asset.open_interest,
-            app.prev_oi.get(asset.name),
-            freeze,
-            app.cfg,
+        view = apply_macro(
+            assess(
+                candles,
+                asset.funding,
+                asset.open_interest,
+                app.prev_oi.get(asset.name),
+                freeze,
+                app.cfg,
+            ),
+            app.cfg.macro_events,
+            datetime.fromtimestamp(now_ms / 1000, UTC),
         )
         bids: tuple[Level, ...] = ()
         asks: tuple[Level, ...] = ()
@@ -313,7 +328,7 @@ def _record_filter(
     reason_text = ",".join(view.reasons) if view.reasons else "none"
     log.info(
         "filter coin=%s trend=%s entry=%s quiet=%s crowded=%s extended=%s freeze=%s "
-        "funding=%s oi=%s mark=%s atr=%s range=%s reasons=%s",
+        "funding=%s oi=%s mark=%s atr=%s range=%s reasons=%s event_tag=%s",
         asset.name,
         view.trend,
         view.entry,
@@ -327,6 +342,7 @@ def _record_filter(
         atr_text,
         range_text,
         reason_text,
+        view.event_tag or "none",
     )
     version, config_hash = app.cfg.config_version, app.cfg.config_hash
     app.ledger.insert_decision(
@@ -348,6 +364,7 @@ def _record_filter(
             atr_text,
             range_text,
             reason_text,
+            view.event_tag,
         )
     )
 
@@ -465,6 +482,7 @@ def _close(
     *,
     force: bool,
 ) -> None:
+    _one_path(app, book.leverage, pos, state.asset.mark, state.view.atr, now_ms, closed=True)
     levels = state.bids if pos.side == 1 else state.asks
     if not levels:
         log.warning("exit unfilled variant=%s coin=%s reason=%s", book.leverage, pos.coin, reason)
@@ -568,7 +586,7 @@ def _one_entry(
     marks: dict[str, Decimal],
 ) -> None:
     if state.view.entry not in ("long", "short"):
-        _action(app, leverage, state.asset.name, "skip", _filter_reason(state.view), ts, now_ms)
+        _action(app, leverage, state.asset.name, "skip", skip_reason(state.view), ts, now_ms)
         return
     blocked = _entry_blocked(app, book, state.asset.name)
     if blocked:
@@ -593,6 +611,13 @@ def _one_entry(
     )
     if plan is None:
         _action(app, leverage, state.asset.name, "skip", why, ts, now_ms)
+        return
+    plan, why = _apply_level_stop(app, state, side, leverage, plan)
+    if plan is None:
+        _action(app, leverage, state.asset.name, "skip", why, ts, now_ms)
+        return
+    if _blocked_into_level(app, state, side, plan.vwap):
+        _action(app, leverage, state.asset.name, "skip", "into_level", ts, now_ms)
         return
     pos = open_position(
         book,
@@ -633,10 +658,117 @@ def _one_entry(
     )
 
 
-def _filter_reason(view: Assessment) -> str:
-    if view.reasons:
-        return "filter:" + ",".join(view.reasons)
-    return "filter:flat"
+def _apply_level_stop(
+    app: App,
+    state: CoinState,
+    side: int,
+    leverage: int,
+    plan: object,
+) -> tuple[object | None, str]:
+    if not app.cfg.levels.place_stop_beyond:
+        return plan, "open"
+    atr_value = state.view.atr if state.view.atr is not None else ZERO
+    buffer = atr_value * app.cfg.levels.stop_buffer_atr
+    levels = app.level_cache.latest_levels.get(state.asset.name, ())
+    return adjusted_plan(
+        plan,  # type: ignore[arg-type]
+        side=side,
+        levels=levels,  # type: ignore[arg-type]
+        buffer=buffer,
+        sz_decimals=state.asset.sz_decimals,
+        leverage=leverage,
+        tiers=state.asset.tiers,
+        cash=app.books[leverage].cash,
+        cfg=app.cfg,
+    )
+
+
+def _blocked_into_level(app: App, state: CoinState, side: int, entry: Decimal) -> bool:
+    levels = app.level_cache.latest_levels.get(state.asset.name, ())
+    prices = tuple(level.price for level in levels)  # type: ignore[attr-defined]
+    return into_level(
+        enabled=app.cfg.levels.block_into_level,
+        side=side,
+        entry=entry,
+        atr_value=state.view.atr,
+        levels=prices,
+        max_atr=app.cfg.levels.into_level_atr,
+    )
+
+
+def _track_paths(app: App, states: list[CoinState], now_ms: int) -> None:
+    atrs = {state.asset.name: state.view.atr for state in states}
+    marks = {state.asset.name: state.asset.mark for state in states}
+    for book in app.books.values():
+        for coin, pos in book.positions.items():
+            _one_path(
+                app, book.leverage, pos, marks.get(coin, pos.entry), atrs.get(coin), now_ms, False
+            )
+
+
+def _one_path(
+    app: App,
+    leverage: int,
+    pos: Position,
+    mark: Decimal,
+    atr_value: Decimal | None,
+    now_ms: int,
+    closed: bool,
+) -> None:
+    key = (leverage, pos.coin, pos.opened_ms)
+    mae, mfe = app.paths.get(key, (ZERO, ZERO))
+    if atr_value is not None and atr_value > 0:
+        move = (mark - pos.entry) / atr_value * Decimal(pos.side)
+        if move > 0:
+            mfe = max(mfe, move)
+        elif move < 0:
+            mae = max(mae, -move)
+    app.paths[key] = (mae, mfe)
+    actual = max(0, (now_ms - pos.opened_ms) // 1000)
+    app.ledger.upsert_trade_path(
+        (
+            leverage,
+            pos.coin,
+            "long" if pos.side == 1 else "short",
+            pos.opened_ms,
+            now_ms if closed else 0,
+            app.cfg.levels.estimated_hold_seconds,
+            actual,
+            s(mae),
+            s(mfe),
+            "closed" if closed else "open",
+            app.cfg.config_version,
+            app.cfg.config_hash,
+            app.cfg.levels.levels_version,
+        )
+    )
+    if closed:
+        app.paths.pop(key, None)
+
+
+def _update_levels(app: App, states: list[CoinState], now_ms: int, ts: str) -> None:
+    books = {state.asset.name: (state.bids, state.asks) for state in states if state.book_ok}
+    hours = {state.asset.name: state.candles for state in states}
+    record_levels(
+        app.source,
+        app.ledger,
+        app.level_cache,
+        coins=tuple(state.asset.name for state in states),
+        hour_candles=hours,
+        books=books,
+        clusters=app.clusters,
+        now_ms=now_ms,
+        ts=ts,
+        levels_cfg=app.cfg.levels,
+        version=app.cfg.config_version,
+        config_hash=app.cfg.config_hash,
+        atr_period=app.cfg.atr_period,
+        taker_rate=app.cfg.taker_rate,
+        markets={
+            state.asset.name: (state.asset.funding, state.asset.open_interest) for state in states
+        },
+        liquidations=app.liq_families,
+    )
 
 
 def _entry_blocked(app: App, book: Book, coin: str) -> str:
@@ -797,12 +929,13 @@ def _remember(app: App, states: list[CoinState]) -> None:
 def _freeze_state(app: App, now_ms: int) -> bool:
     if not app.cfg.freeze_enabled:
         return False
-    if now_ms < app.freeze_until_ms:
-        log.info("liq_freeze active until_ms=%s", app.freeze_until_ms)
-        return True
+    # Poll even while a freeze is already active so the tape keeps liquidation rows.
     total, failed = _liquidation_total(app, now_ms)
     families = len(app.cfg.freeze_families)
     log.info("liquidation_notional_usd=%s families_down=%s", s(total), failed)
+    if now_ms < app.freeze_until_ms:
+        log.info("liq_freeze active until_ms=%s", app.freeze_until_ms)
+        return True
     if families and failed == families:
         log.warning("liquidation feed down; missing prints are not treated as a wave")
         return False
@@ -816,6 +949,7 @@ def _freeze_state(app: App, now_ms: int) -> bool:
 def _liquidation_total(app: App, now_ms: int) -> tuple[Decimal, int]:
     total = ZERO
     failed = 0
+    app.liq_families = {}
     window_ms = app.cfg.freeze_window_minutes * 60_000
     for family in app.cfg.freeze_families:
         try:
@@ -823,11 +957,14 @@ def _liquidation_total(app: App, now_ms: int) -> tuple[Decimal, int]:
         except DataError:
             failed += 1
             continue
-        total += liquidation_notional(payload, now_ms, window_ms)
+        notional, prints = liquidation_notional(payload, now_ms, window_ms)
+        app.liq_families[family] = (notional, prints)
+        total += notional
     return total, failed
 
 
 def _poll_whales(app: App, states: list[CoinState], now_ms: int, ts: str) -> None:
+    app.clusters = {}
     if not app.cfg.whales_enabled:
         return
     _ensure_whale_queue(app, now_ms)
@@ -843,6 +980,7 @@ def _poll_whales(app: App, states: list[CoinState], now_ms: int, ts: str) -> Non
         return
     for feature in features_for(app.whales, app.cfg.universe, marks):
         cluster = s(feature.cluster_px) if feature.cluster_px is not None else ""
+        app.clusters[feature.coin] = feature.cluster_px
         mark = marks.get(feature.coin, ZERO)
         log.info(
             "whale_feature coin=%s net=%s change=%s cluster=%s cluster_notional=%s n_accounts=%s",

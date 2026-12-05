@@ -14,6 +14,7 @@ from pathlib import Path
 from .config import Settings, load_settings
 from .engine import boot, run_loop
 from .ledger import Ledger
+from .macro import status_lines
 from .net import PublicClient
 from .report import doctor_text, render_report, render_status
 
@@ -49,20 +50,32 @@ def main(argv: list[str] | None = None) -> int:
     return 2
 
 
+_GLOBAL_FLAGS = (
+    ("--config", "config/default.yaml"),
+    ("--ledger", "var/hlpaper.sqlite"),
+    ("--kill-file", "var/KILL"),
+    ("--log-file", "var/hlpaper.log"),
+    ("--pid-file", "var/hlpaper.pid"),
+)
+
+
+def _add_globals(parser: argparse.ArgumentParser, *, suppress: bool) -> None:
+    """Register process flags. Subparsers suppress defaults so a leading flag survives."""
+    for flag, default in _GLOBAL_FLAGS:
+        parser.add_argument(flag, default=argparse.SUPPRESS if suppress else default)
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="hlpaper")
-    parser.add_argument("--config", default="config/default.yaml")
-    parser.add_argument("--ledger", default="var/hlpaper.sqlite")
-    parser.add_argument("--kill-file", default="var/KILL")
-    parser.add_argument("--log-file", default="var/hlpaper.log")
-    parser.add_argument("--pid-file", default="var/hlpaper.pid")
+    _add_globals(parser, suppress=False)
     sub = parser.add_subparsers(dest="command", required=True)
-    run = sub.add_parser("run")
+    child = argparse.ArgumentParser(add_help=False)
+    _add_globals(child, suppress=True)
+    run = sub.add_parser("run", parents=[child])
     run.add_argument("--mode", default="paper")
     run.add_argument("--duration", type=int, default=0)
-    sub.add_parser("report")
-    sub.add_parser("status")
-    sub.add_parser("doctor")
+    for name in ("report", "status", "doctor"):
+        sub.add_parser(name, parents=[child])
     return parser
 
 
@@ -81,7 +94,11 @@ def _report(cfg: Settings, path: Path) -> int:
 def _status_text(cfg: Settings, path: Path, kill_file: Path) -> str:
     today = datetime.now(UTC).strftime("%Y-%m-%d")
     if not path.exists():
-        return f"ledger: missing\ntoday: {today}\ntoday_trades: 0\nhalt: clear\nlive_trading: off\n"
+        macro = "\n".join(status_lines(cfg.macro_events, datetime.now(UTC)))
+        return (
+            f"ledger: missing\ntoday: {today}\ntoday_trades: 0\nhalt: clear\n"
+            f"{macro}\nlive_trading: off\n"
+        )
     ledger = Ledger(path, cfg.config_version, cfg.config_hash)
     try:
         return render_status(ledger, cfg, kill_file, today)

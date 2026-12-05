@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import bisect
+from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 
 from .config import Settings
 from .decimals import ZERO, d, s
 from .ledger import Ledger
+from .macro import status_lines
 
 _US_NOTE = (
     "Hyperliquid's terms likely exclude US persons. Any live step needs a separate "
@@ -28,6 +30,10 @@ def doctor_text(cfg: Settings, kill_file: Path) -> str:
         f"leverages: {levers}",
         f"starting_equity_usd: {s(cfg.starting_equity)}",
         f"kill_file: {'present' if kill_file.is_file() else 'absent'}",
+        "levels_orders: off",
+        f"place_stop_beyond: {'on' if cfg.levels.place_stop_beyond else 'off'}",
+        f"block_into_level: {'on' if cfg.levels.block_into_level else 'off'}",
+        f"hold_estimate: {cfg.levels.estimated_hold} {cfg.levels.hold_class_name}",
         "live_trading: off",
     ]
     return "\n".join(lines) + "\n"
@@ -53,11 +59,19 @@ def render_report(ledger: Ledger, cfg: Settings) -> str:
         lines.append("")
     lines.extend(_whale_section(ledger, cfg))
     lines.append("")
+    lines.extend(_level_section(ledger, cfg))
+    lines.append("")
     lines.append("live_trading: off")
     return "\n".join(lines) + "\n"
 
 
-def render_status(ledger: Ledger, cfg: Settings, kill_file: Path, today: str) -> str:
+def render_status(
+    ledger: Ledger,
+    cfg: Settings,
+    kill_file: Path,
+    today: str,
+    now: datetime | None = None,
+) -> str:
     lines = [
         f"config_version: {cfg.config_version}",
         f"kill_file: {'present' if kill_file.is_file() else 'absent'}",
@@ -80,6 +94,8 @@ def render_status(ledger: Ledger, cfg: Settings, kill_file: Path, today: str) ->
     lines.append(f"today_trades: {total_today}")
     lines.append(f"realized_pnl_usd: {s(total_realized)}")
     lines.append(f"unrealized_pnl_usd: {s(total_unreal)}")
+    moment = now if now is not None else datetime.now(UTC)
+    lines.extend(status_lines(cfg.macro_events, moment))
     lines.append("live_trading: off")
     return "\n".join(lines) + "\n"
 
@@ -216,6 +232,42 @@ def _forward_samples(
         future = points[index][1]
         out.append((_bucket(d(row["net_notional"]), flat), (future - start) / start))
     return out
+
+
+def _level_section(ledger: Ledger, cfg: Settings) -> list[str]:
+    rows = ledger.query(
+        """
+        SELECT coin, timeframe, level_type, outcome, COUNT(*) AS n
+        FROM level_outcomes
+        WHERE config_version = ?
+        GROUP BY coin, timeframe, level_type, outcome
+        """,
+        (cfg.config_version,),
+    )
+    lines = [
+        "level lab (context only; EMA taps and round levels are not entry triggers):",
+        f"  levels_version: {cfg.levels.levels_version}",
+        f"  hold: {cfg.levels.estimated_hold} {cfg.levels.hold_class_name}",
+        f"  lookahead_bars: {cfg.levels.lookahead_bars}",
+    ]
+    if not rows:
+        lines.append(f"  no resolved outcomes; too_thin n<{cfg.levels.thin_n}")
+        return lines
+    buckets: dict[tuple[str, str, str], dict[str, int]] = {}
+    for row in rows:
+        key = (str(row["coin"]), str(row["timeframe"]), str(row["level_type"]))
+        counts = buckets.setdefault(key, {})
+        counts[str(row["outcome"])] = int(row["n"])
+    for coin, timeframe, kind in sorted(buckets):
+        counts = buckets[(coin, timeframe, kind)]
+        total = sum(counts.values())
+        bounce = Decimal(counts.get("pump", 0)) / Decimal(total)
+        broke = Decimal(counts.get("dump", 0)) / Decimal(total)
+        thin = " too_thin" if total < cfg.levels.thin_n else ""
+        lines.append(
+            f"  {coin} {timeframe} {kind}: n={total} bounce={s(bounce)} break={s(broke)}{thin}"
+        )
+    return lines
 
 
 def _bucket(net: Decimal, flat: Decimal) -> str:

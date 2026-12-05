@@ -4,10 +4,10 @@ After=network-online.target
 
 [Service]
 Type=simple
-WorkingDirectory=%h/crypto-bot/hlpaper
+WorkingDirectory=%h/crypto-bot/hlpaper-run/src-repo/hlpaper
 Environment=PYTHONUNBUFFERED=1
-ExecStart=%h/crypto-bot/hlpaper/.venv/bin/python -m hlpaper run --mode paper --config config/default.yaml
-Restart=on-failure
+ExecStart=%h/crypto-bot/hlpaper-run/src-repo/hlpaper/.venv/bin/python -m hlpaper --config config/default.yaml run --mode paper
+Restart=always
 RestartSec=10
 
 [Install]

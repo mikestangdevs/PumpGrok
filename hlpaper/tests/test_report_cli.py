@@ -5,7 +5,7 @@ from __future__ import annotations
 from decimal import Decimal
 from pathlib import Path
 
-from hlpaper.cli import main
+from hlpaper.cli import _parser, main
 from hlpaper.config import load_settings
 from hlpaper.ledger import Ledger
 from hlpaper.report import render_report, render_status
@@ -117,6 +117,8 @@ def test_default_config_and_doctor(capsys) -> None:
         "BTC",
         "ETH",
         "SOL",
+        "HYPE",
+        "XRP",
         "kPEPE",
         "kBONK",
         "WIF",
@@ -148,6 +150,32 @@ def test_config_rejects_a_mode_key(tmp_path: Path) -> None:
 
 def test_missing_config_exits_2() -> None:
     assert main(["--config", "no-such.yaml", "doctor"]) == 2
+
+
+def test_config_flag_works_on_either_side_of_run() -> None:
+    before = _parser().parse_args(["--config", "a.yaml", "run", "--mode", "paper"])
+    after = _parser().parse_args(["run", "--mode", "paper", "--config", "a.yaml"])
+    assert before.config == "a.yaml"
+    assert after.config == "a.yaml"
+    assert after.mode == "paper"
+    assert after.ledger == "var/hlpaper.sqlite"
+
+
+def test_doctor_accepts_config_after_the_command(capsys) -> None:
+    code = main(["doctor", "--config", str(ROOT / "config" / "default.yaml")])
+    assert code == 0
+    out = capsys.readouterr().out
+    assert "2026-12-05.3" in out
+    assert "HYPE" in out
+    assert "XRP" in out
+
+
+def test_unit_puts_config_before_run_and_restarts_always() -> None:
+    text = (ROOT / "deploy" / "hlpaper.service").read_text(encoding="utf-8")
+    assert "hlpaper-run/src-repo/hlpaper" in text
+    assert "--config config/default.yaml run --mode paper" in text
+    assert "Restart=always" in text
+    assert "run --mode paper --config" not in text
 
 
 def test_status_flags_precede_the_command(capsys, tmp_path: Path) -> None:

@@ -39,22 +39,30 @@ liquidity, so the maker schedule is not used. The rate is config
 
 ## Universe
 
-Requested names, checked against `metaAndAssetCtxs` on 2026-12-05. All ten
+Requested names, checked against `metaAndAssetCtxs` on 2026-12-05. All twelve
 were listed. The process re-reads meta every cycle and skips any name that
-disappears, with a log line.
+disappears, with a log line. Tape backfill and whale features follow this
+list.
 
 | Name | Tier-0 max leverage | 3x | 5x | 10x |
 | --- | --- | --- | --- | --- |
 | BTC | 40 | yes | yes | yes |
 | ETH | 25 | yes | yes | yes |
 | SOL | 20 | yes | yes | yes |
+| HYPE | 10 | yes | yes | yes |
+| XRP | 20 | yes | yes | yes |
 | kPEPE | 10 | yes | yes | yes |
 | kBONK | 10 | yes | yes | yes |
+| WIF | 5 | yes | yes | skipped |
+| POPCAT | 3 | yes | skipped | skipped |
+| PENGU | 5 | yes | yes | skipped |
 | FARTCOIN | 10 | yes | yes | yes |
 | PUMP | 10 | yes | yes | yes |
-| WIF | 5 | yes | yes | skipped |
-| PENGU | 5 | yes | yes | skipped |
-| POPCAT | 3 | yes | skipped | skipped |
+
+HYPE is margin table 52: 10x from 0 notional, 5x from 20,000,000. XRP is
+margin table 53: 20x from 0, 10x from 40,000,000. At paper size the 3x, 5x,
+and 10x books all clear tier 0 for both. A 10x HYPE order is skipped if its
+notional reaches the 20,000,000 tier.
 
 Margin table ids below 50 are a single tier whose max leverage is the id
 (WIF 5, PENGU 5, POPCAT 3 on that date). Ids 50 and above come from
@@ -65,7 +73,7 @@ Leverage is not silently lowered.
 ## Strategy
 
 This is a starting idea. It is config-driven and unproven. Defaults live in
-`config/default.yaml` (`config_version: 2026-12-05.1`). Bump
+`config/default.yaml` (`config_version: 2026-12-05.3`). Bump
 `config_version` when the numbers change. If the file bytes change under the
 same version, the process logs a warning.
 
@@ -82,6 +90,10 @@ Each cycle, on 1h candles:
   negative rate. With no prior open-interest sample, extreme funding alone
   blocks. Falling open interest does not block.
 - Liquidation freeze: see below. It blocks new entries only.
+- Macro freeze: no new entries from 60 minutes before a CPI release or an
+  FOMC statement through 60 minutes after, on every coin and every leverage
+  book. Open positions keep their stops. NFP is logged as `event_tag=NFP`
+  and does not block. Dates are in `config/macro_calendar.yaml`.
 
 An open position is closed when the mark crosses its stop, when the mark
 crosses its liquidation price, when isolated margin is inside maintenance,
@@ -177,6 +189,63 @@ Per coin the log records whale net long/short notional, the change since the
 previous sample, and the 0.5 percent liquidation-price bin with the most
 notional. The report groups forward 4h returns by net-long, net-short, and
 flat. A bucket with fewer than 30 samples is marked `too_thin`.
+
+## Levels
+
+A 2026-12-05 study of Hyperliquid candles found no edge in mechanical EMA
+9/20/200 taps, ETH-style 50/100 round levels, or round-plus-EMA confluence
+versus random-line and 25-mod-50 controls. Hit rates sat near 50 percent, and
+none of the headline cells stayed positive after the 0.09 percent round-trip
+taker fee once multiple testing was accounted for. 1m history from the API is
+only about 3.5 days, and that window was a sell-off. Levels are logged context.
+They are not entry triggers.
+
+Two optional risk checks exist and default off. `place_stop_beyond` moves an
+ATR stop past the nearest level instead of onto it, and resizes the trade so
+risk stays 1 percent. `block_into_level` skips an entry that is already within
+`into_level_atr` of a level in front of the trade. Either flag changes orders,
+The loader refuses either flag while `config_version` is `2026-12-05.1`.
+This file is `2026-12-05.3`. Both flags stay off.
+
+Timeframes from `candleSnapshot`: 1m, 5m, 15m, 30m, 1h, 4h, 1d, 1w. The 1h
+series is the one the regime filter already fetches. The others are cached.
+1m refreshes every minute. 4h, 1d, and 1w refresh on their own bar scale.
+Each cycle requests at most `levels.candle_budget` new snapshots (default 8)
+so the info weight stays inside the public rate limit.
+
+On every timeframe the log stores EMA 9, 20, and 200, distance to each in
+percent and in ATR, slope over 3 bars, stack order (bull 9>20>200, bear
+9<20<200, otherwise mixed), and tap / reclaim / reject events.
+
+Key levels are swing highs and lows, the prior completed day and week high,
+low, and close, high-volume nodes from candle volume, round-number grids,
+liquidation clusters from the whale watch, and l2 book size walls.
+
+Round grids scale with price magnitude. The fine step is one twentieth of the
+decade and the coarse step is one tenth. A price in the thousands, such as
+ETH, uses 50 and 100, so 1500, 1550, and 2550 are levels.
+
+A tap is tagged after `lookahead_bars` (default 6) on that timeframe. Pump
+means price moved away by `bounce_atr` before a close broke the level by
+`break_atr`. Dump means the break came first. The lab prints bounce and
+break rates by asset, timeframe, and level type, and marks `too_thin` when
+n is under 30.
+
+The hold estimate is explicit: `estimated_hold: 4h`. Holds of `scalp_max_hold`
+(60m) or less weight 1m, 5m, and 15m. Longer holds weight 1h, 4h, 1d, and 1w.
+Each feature row also stores the side of EMA200, the distance in ATR to the
+nearest 50-grid and 100-grid, how many prior bars touched those prices, how
+many higher-timeframe EMAs sit within 0.3 percent of the 100-grid, the
+matching 25-mod-50 control level, and the round-trip fee divided by that
+timeframe's ATR. Closed and open trades store intended hold, actual hold, and
+MAE/MFE in ATR units.
+
+The process keeps its own tape because the venue only serves about the latest
+5000 candles per interval. 1m candles are kept 120 days, 5m candles 365 days,
+top-of-book snapshots 14 days, and funding, open interest, and liquidation
+notionals 120 days. Liquidation notionals are written on every cycle, including
+while a freeze is already active. A full 1m or 5m backfill is one request per
+cycle until the table holds the recent history.
 
 ## Ledger and report
 
