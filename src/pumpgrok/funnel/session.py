@@ -190,7 +190,28 @@ async def _evaluate(
     for mint in mints:
         if mint in open_mints or not _due(ledger, cfg, mint, now_ms):
             continue
-        facts = await feed.load(mint)
+        checked = getattr(feed, "load_checked", None)
+        if callable(checked):
+            outcome = await checked(mint)
+            if getattr(outcome, "ghost", False):
+                _record_fetch_failure(ledger, mint, ts, now_ms, "migrate_ghost")
+                finish = getattr(feed, "finish_migration", None)
+                if callable(finish):
+                    finish(mint)
+                continue
+            if getattr(outcome, "retryable", False):
+                reason = str(getattr(outcome, "reason", "fetch_failed"))
+                _defer_slot(feed, ledger, mint, ts, now_ms=now_ms, reason=reason)
+                continue
+            facts = getattr(outcome, "facts", None)
+            fail = str(getattr(outcome, "reason", ""))
+            if facts is None:
+                _record_fetch_failure(ledger, mint, ts, now_ms, fail or "fetch_failed")
+                slot = _eval_slot(feed, mint)
+                _ack_migration(feed, mint)
+                continue
+        else:
+            facts = await feed.load(mint)
         evaluated += 1
         slot = _eval_slot(feed, mint)
         _ack_migration(feed, mint)
@@ -357,7 +378,16 @@ def _write_lab(
         eval_slot=eval_slot,
         runup_pct=runup,
         normalized_name=name,
+        insider_state=facts.insider_state,
+        graph_insiders=facts.graph_insiders,
+        deepest_pool_usd=facts.deepest_pool_usd,
+        onchain_quote_sol=facts.onchain_quote_sol,
+        top10_with_pool=facts.top10_with_pool_pct,
+        top10_without_pool=facts.top10_holder_pct,
+        onchain_lp_burned=facts.onchain_lp_burned,
     )
+    note = f"insider_state {facts.mint} {facts.insider_state} graph={facts.graph_insiders}"
+    ledger.add_note(ts, note)
     ledger.schedule_forward(facts.mint, now_ms, cfg.lab_horizons)
 
 
@@ -558,7 +588,31 @@ def _skip(
     return ""
 
 
-def _record_fetch_failure(ledger: Ledger, mint: str, ts: str, now_ms: int) -> None:
+def _defer_slot(
+    feed: FunnelFeed,
+    ledger: Ledger,
+    mint: str,
+    ts: str,
+    *,
+    now_ms: int,
+    reason: str,
+) -> None:
+    """Keep the slot. Three failed cycles record the reason and move on."""
+    bump = getattr(feed, "bump_migration_try", None)
+    count = bump(mint) if callable(bump) else 3
+    ledger.add_note(ts, f"{reason} {mint} try={count}")
+    if isinstance(count, int) and count < 3:
+        hold = getattr(feed, "hold_migration", None)
+        if callable(hold):
+            hold(mint, now_ms + 20_000)
+        return
+    _record_fetch_failure(ledger, mint, ts, now_ms, reason)
+    _ack_migration(feed, mint)
+
+
+def _record_fetch_failure(
+    ledger: Ledger, mint: str, ts: str, now_ms: int, reason: str = "fetch_failed"
+) -> None:
     blank = TokenFacts(
         mint=mint,
         symbol="?",
@@ -582,8 +636,31 @@ def _record_fetch_failure(ledger: Ledger, mint: str, ts: str, now_ms: int) -> No
         epoch_ms=now_ms,
         facts=blank,
         passed=False,
-        reasons=("fetch_failed",),
+        reasons=(reason,),
         weight=None,
+    )
+    ledger.add_lab(
+        mint=mint,
+        symbol="?",
+        ts=ts,
+        epoch_ms=now_ms,
+        passed=False,
+        reasons=(reason,),
+        price=None,
+        total_holders=None,
+        holders_growth=None,
+        largest_holder_pct=None,
+        insider_group_size=None,
+        insider_network_pct=None,
+        creator_token_count=None,
+        token_flags="",
+        clone_name=False,
+        btc_1h=None,
+        sol_1h=None,
+        graduations=None,
+        eval_slot=None,
+        runup_pct=None,
+        normalized_name="",
     )
 
 

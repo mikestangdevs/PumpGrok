@@ -35,6 +35,7 @@ class HttpResult:
 
     status: int
     body: object | None
+    retry_after: float | None = None
 
 
 class MintQueues:
@@ -129,8 +130,26 @@ class PublicJson:
         except (httpx.HTTPError, json.JSONDecodeError, ValueError) as exc:
             log.info("public get failed host=%s error=%s", host, type(exc).__name__)
             body = None
+            retry = ""
         finally:
             self._on_status(host, status, limit, remaining, retry)
+        return HttpResult(status, body if status == 200 else None, _retry_seconds(retry))
+
+    async def post(self, url: str, payload: object) -> HttpResult:
+        host = urlsplit(url).hostname or ""
+        await self._pace(host)
+        status = 0
+        body: object | None = None
+        try:
+            response = await self._client.post(url, json=payload)
+            status = response.status_code
+            if status == 200:
+                body = json.loads(response.text, parse_float=Decimal)
+        except (httpx.HTTPError, json.JSONDecodeError, ValueError) as exc:
+            log.info("public post failed host=%s error=%s", host, type(exc).__name__)
+            body = None
+        finally:
+            self._on_status(host, status, "", "", "")
         return HttpResult(status, body if status == 200 else None)
 
     async def _pace(self, host: str) -> None:
@@ -141,3 +160,13 @@ class PublicJson:
             if delay > 0:
                 await self._clock.sleep(delay)
         self._last[host] = self._clock.monotonic()
+
+
+def _retry_seconds(text: str) -> float | None:
+    stripped = text.strip()
+    if not stripped:
+        return None
+    try:
+        return float(stripped)
+    except ValueError:
+        return None

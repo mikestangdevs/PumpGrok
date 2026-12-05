@@ -11,6 +11,8 @@ class MigrationBook:
     def __init__(self) -> None:
         self._seen_ms: dict[str, int] = {}
         self._slot: dict[str, int] = {}
+        self._hold_until: dict[str, int] = {}
+        self._tries: dict[str, int] = {}
 
     def note(self, mint: str, now_ms: int) -> bool:
         """Record the first time this mint migrates. Later events do not move the clock."""
@@ -29,6 +31,8 @@ class MigrationBook:
             slot = self._slot.get(mint, 0)
             if slot >= len(offsets):
                 continue
+            if self._hold_until.get(mint, 0) > now_ms:
+                continue
             when = started + offsets[slot] * 1000
             if now_ms >= when:
                 ready.append((when, mint))
@@ -39,6 +43,23 @@ class MigrationBook:
         """The current slot was attempted. The next offset stays in the future."""
         if mint in self._slot:
             self._slot[mint] += 1
+
+    def hold(self, mint: str, until_ms: int) -> None:
+        """Do not spend the slot. The mint stays due after until_ms."""
+        self._hold_until[mint] = until_ms
+
+    def tries(self, mint: str) -> int:
+        return self._tries.get(mint, 0)
+
+    def bump_try(self, mint: str) -> int:
+        count = self._tries.get(mint, 0) + 1
+        self._tries[mint] = count
+        return count
+
+    def finish(self, mint: str) -> None:
+        """Drop every remaining slot. Used for a ghost migration."""
+        self._slot[mint] = 1_000_000
+        self._hold_until.pop(mint, None)
 
     def seen_ms(self, mint: str) -> int | None:
         return self._seen_ms.get(mint)

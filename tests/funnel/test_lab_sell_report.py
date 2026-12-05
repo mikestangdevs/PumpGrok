@@ -127,9 +127,7 @@ async def test_no_price_books_zero_and_http_errors_do_not_count(tmp_path: Path) 
 
     path = tmp_path / "paper.sqlite"
     ledger = Ledger(path, config_version=cfg.config_version)
-    pos, _buy = open_position(
-        _facts(), cfg, position_id="p1", ts="t", epoch_ms=1_700_000_000_000
-    )
+    pos, _buy = open_position(_facts(), cfg, position_id="p1", ts="t", epoch_ms=1_700_000_000_000)
     ledger.save_position(pos)
     feed = _MarkFeed(Mark(None, None, None, None, dex_status=500, pair_present=None))
     clock = FixtureClock(1_700_000_000)

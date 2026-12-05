@@ -53,6 +53,13 @@ class TokenFacts:
     creator_token_count: int | None = None
     token_flags: str = ""
     h24_pct: Decimal | None = None
+    lp_issue: str = ""
+    insider_state: str = ""
+    graph_insiders: int | None = None
+    deepest_pool_usd: Decimal | None = None
+    onchain_quote_sol: Decimal | None = None
+    top10_with_pool_pct: Decimal | None = None
+    onchain_lp_burned: bool | None = None
     smart_wallets_inside: int | None = None
     smart_wallets_selling: int | None = None
 

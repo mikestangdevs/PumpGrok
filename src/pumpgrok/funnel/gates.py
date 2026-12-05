@@ -59,8 +59,11 @@ def _lp(reasons: list[str], facts: TokenFacts, cfg: FunnelConfig) -> None:
     if facts.lp_kind == "bonding_curve":
         reasons.append("lp_bonding_curve")
         return
+    if facts.lp_issue == "dust":
+        reasons.append("lp_dust_pool")
+        return
     if facts.lp_locked_pct is None:
-        reasons.append("blind_lp")
+        reasons.append("lp_blind")
         return
     if facts.lp_locked_pct < cfg.min_lp_locked_pct:
         reasons.append("lp_locked")

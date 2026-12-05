@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
+import base64
+from dataclasses import dataclass, replace
 from decimal import Decimal
 from urllib.parse import urlencode, urlsplit
 
@@ -13,11 +14,24 @@ from pumpgrok.funnel.ledger import Ledger
 from pumpgrok.funnel.market_parse import build_facts, mark_from
 from pumpgrok.funnel.migrations import MigrationBook, eval_offsets
 from pumpgrok.funnel.models import Mark, TokenFacts
+from pumpgrok.funnel.pda import derive_pool, parse_pool_accounts
 from pumpgrok.funnel.portal_stream import PortalStream
+from pumpgrok.funnel.retry import failure_reason, retry_fetch, retryable_status
 from pumpgrok.funnel.sellability import SellQuote, parse_jupiter_quote
 from pumpgrok.replay.clock import Clock
 
-__all__ = ["LiveFeed"]
+__all__ = ["LiveFeed", "LoadOutcome"]
+
+
+@dataclass(frozen=True)
+class LoadOutcome:
+    """One report read. retryable means the evaluation slot must stay open."""
+
+    facts: TokenFacts | None
+    reason: str
+    retryable: bool
+    ghost: bool
+
 
 _SOL = "So11111111111111111111111111111111111111112"
 
@@ -65,6 +79,40 @@ class LiveFeed:
         now_ms = int(self._clock.now() * 1000)
         return self._book.count_since(now_ms, 3_600_000)
 
+    def hold_migration(self, mint: str, until_ms: int) -> None:
+        self._book.hold(mint, until_ms)
+
+    def bump_migration_try(self, mint: str) -> int:
+        return self._book.bump_try(mint)
+
+    def finish_migration(self, mint: str) -> None:
+        self._book.finish(mint)
+
+    async def load_checked(self, mint: str) -> LoadOutcome:
+        presence, burned, quote_sol = await self._chain(mint)
+        if presence == "ghost":
+            return LoadOutcome(None, "migrate_ghost", False, True)
+        rug = await retry_fetch(
+            lambda: self._http.get(_mint_url(self._cfg.rugcheck_report, mint)),
+            self._clock.sleep,
+        )
+        if retryable_status(rug.status):
+            return LoadOutcome(None, failure_reason(rug.status), True, False)
+        if rug.status == 404:
+            return LoadOutcome(None, "fetch_404", False, False)
+        dex = await self._http.get(_mint_url(self._cfg.dexscreener_token, mint))
+        if rug.body is None and dex.body is None:
+            return LoadOutcome(None, failure_reason(rug.status), False, False)
+        facts = build_facts(
+            mint,
+            rug.body,
+            dex.body,
+            dust_usd=self._cfg.lp_dust_usd,
+            dust_share=self._cfg.lp_dust_share,
+            cover_share=self._cfg.lp_cover_share,
+        )
+        return LoadOutcome(_with_chain(facts, burned, quote_sol), "", False, False)
+
     async def market_changes(self) -> tuple[Decimal | None, Decimal | None]:
         now_ms = int(self._clock.now() * 1000)
         if now_ms - self._regime_at < 300_000:
@@ -95,18 +143,7 @@ class LiveFeed:
         return parse_jupiter_quote(result.status, result.body)
 
     async def load(self, mint: str) -> TokenFacts | None:
-        rug = await self._http.get_json(_mint_url(self._cfg.rugcheck_report, mint))
-        dex = await self._http.get_json(_mint_url(self._cfg.dexscreener_token, mint))
-        if rug is None and dex is None:
-            return None
-        return build_facts(
-            mint,
-            rug,
-            dex,
-            dust_usd=self._cfg.lp_dust_usd,
-            dust_share=self._cfg.lp_dust_share,
-            cover_share=self._cfg.lp_cover_share,
-        )
+        return (await self.load_checked(mint)).facts
 
     async def mark(self, mint: str, *, want_creator: bool) -> Mark | None:
         dex = await self._http.get(_mint_url(self._cfg.dexscreener_token, mint))
@@ -125,6 +162,41 @@ class LiveFeed:
         )
         return replace(marked, dex_status=dex.status, pair_present=_pair_present(dex))
 
+    async def _chain(self, mint: str) -> tuple[str, bool | None, Decimal | None]:
+        pool = derive_pool(mint)
+        if pool is None:
+            return "unknown", None, None
+        info = await self._account(pool)
+        if info is None:
+            return "unknown", None, None
+        if info == "missing":
+            return "ghost", None, None
+        if not isinstance(info, tuple):
+            return "present", None, None
+        lp_mint, quote_account = info
+        supply = await self._rpc("getTokenSupply", [lp_mint])
+        balance = await self._rpc("getTokenAccountBalance", [quote_account])
+        return "present", _supply_burned(supply.body), _quote_sol(balance.body)
+
+    async def _account(self, pool: str) -> str | tuple[str, str] | None:
+        info = await self._rpc_account(pool)
+        if info.status == 0:
+            info = await self._rpc_account(pool)
+        if info.status != 200:
+            return None
+        value = _rpc_value(info.body)
+        if value is None:
+            return "missing"
+        parsed = _accounts(value)
+        return parsed if parsed is not None else "present"
+
+    async def _rpc_account(self, pool: str) -> HttpResult:
+        return await self._rpc("getAccountInfo", [pool, {"encoding": "base64"}])
+
+    async def _rpc(self, method: str, params: list[object]) -> HttpResult:
+        payload = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
+        return await self._http.post(self._cfg.solana_rpc, payload)
+
     def _rate(self, host: str, status: int, limit: str, remaining: str, retry: str) -> None:
         self._ledger.add_rate(
             self._clock.utc_iso(),
@@ -134,6 +206,13 @@ class LiveFeed:
             remaining=remaining,
             retry_after=retry,
         )
+        if "rugcheck" not in host:
+            return
+        stamp = self._clock.utc_iso()
+        if status == 429:
+            self._ledger.add_note(stamp, f"alert rugcheck_429 remaining={remaining or '-'}")
+        elif remaining.isdigit() and int(remaining) <= 2:
+            self._ledger.add_note(stamp, f"alert rugcheck_remaining {remaining}")
 
 
 def _intervals(cfg: FunnelConfig) -> dict[str, float]:
@@ -141,12 +220,72 @@ def _intervals(cfg: FunnelConfig) -> dict[str, float]:
     dex = urlsplit(cfg.dexscreener_token).hostname or ""
     jup = urlsplit(cfg.jupiter_quote).hostname or ""
     gecko = urlsplit(cfg.coingecko_markets).hostname or ""
+    rpc = urlsplit(cfg.solana_rpc).hostname or ""
     return {
         rug: cfg.rugcheck_min_interval_seconds,
         dex: cfg.dexscreener_min_interval_seconds,
         jup: 0.5,
         gecko: 2.0,
+        rpc: 0.2,
     }
+
+
+def _with_chain(facts: TokenFacts, burned: bool | None, quote_sol: Decimal | None) -> TokenFacts:
+    locked = facts.lp_locked_pct
+    issue = facts.lp_issue
+    if burned is True and issue == "blind":
+        locked = Decimal(100)
+        issue = ""
+    return replace(
+        facts,
+        lp_locked_pct=locked,
+        lp_issue=issue,
+        onchain_lp_burned=burned,
+        onchain_quote_sol=quote_sol,
+    )
+
+
+def _rpc_value(body: object) -> object | None:
+    if not isinstance(body, dict):
+        return None
+    result = body.get("result")
+    if not isinstance(result, dict):
+        return None
+    return result.get("value")
+
+
+def _accounts(value: object) -> tuple[str, str] | None:
+    if not isinstance(value, dict):
+        return None
+    data = value.get("data")
+    if not isinstance(data, list) or not data or not isinstance(data[0], str):
+        return None
+    try:
+        raw = base64.b64decode(data[0])
+    except ValueError:
+        return None
+    return parse_pool_accounts(raw)
+
+
+def _supply_burned(body: object) -> bool | None:
+    value = _rpc_value(body)
+    if not isinstance(value, dict):
+        return None
+    amount = value.get("amount")
+    if not isinstance(amount, str):
+        return None
+    return amount == "0"
+
+
+def _quote_sol(body: object) -> Decimal | None:
+    value = _rpc_value(body)
+    if not isinstance(value, dict):
+        return None
+    amount = value.get("amount")
+    decimals = value.get("decimals")
+    if not isinstance(amount, str) or isinstance(decimals, bool) or not isinstance(decimals, int):
+        return None
+    return Decimal(amount) / (Decimal(10) ** decimals)
 
 
 def _pair_present(obs: HttpResult) -> bool | None:

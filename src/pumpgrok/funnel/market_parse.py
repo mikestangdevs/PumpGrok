@@ -41,15 +41,17 @@ def build_facts(
     if price is None:
         price = _positive(parse_decimal(_get(rug_row, "price")))
     creator = _text(_get(rug_row, "creator"))
+    lp_locked_pct, lp_issue = _lock_reading(pools, dust_usd, dust_share, cover_share)
+    insider_pct, insider_state = _insider_reading(rug_row)
     return TokenFacts(
         mint=mint,
         symbol=_symbol(rug_row, dex, mint),
         mint_revoked=_revoked(rug_row, "mintAuthority"),
         freeze_revoked=_revoked(rug_row, "freezeAuthority"),
-        lp_locked_pct=_material_lock(pools, dust_usd, dust_share, cover_share),
+        lp_locked_pct=lp_locked_pct,
         lp_kind=_lp_kind(markets),
         top10_holder_pct=_top10(holders, known, _pool_ids(markets)),
-        insider_network_pct=_insider_pct(rug_row),
+        insider_network_pct=insider_pct,
         volume_m5_usd=vol_m5,
         volume_h1_usd=vol_h1,
         liquidity_usd=liquidity,
@@ -73,6 +75,11 @@ def build_facts(
         creator_token_count=_creator_count(rug_row.get("creatorTokens") if rug_row else None),
         token_flags=_flag_text(rug_row),
         h24_pct=_h24(dex, mint),
+        lp_issue=lp_issue,
+        insider_state=insider_state,
+        graph_insiders=_graph_count(rug_row),
+        deepest_pool_usd=_deepest_quote(pools)[0],
+        top10_with_pool_pct=_top10_all(holders),
     )
 
 
@@ -309,20 +316,22 @@ def _pools(
     return found
 
 
-def _material_lock(
+def _lock_reading(
     pools: list[tuple[Decimal, Decimal | None, Decimal | None, str]],
     dust_usd: Decimal,
     dust_share: Decimal,
     cover_share: Decimal,
-) -> Decimal | None:
-    """Min lock on the pools that cover the real liquidity. Dust is ignored."""
+) -> tuple[Decimal | None, str]:
+    """Lock percent and a label: empty string, dust, or blind."""
+    if not pools:
+        return None, "blind"
     usable = [pool for pool in pools if pool[0] > 0]
     if not usable:
-        return None
+        return None, "blind"
     total = sum((pool[0] for pool in usable), start=Decimal(0))
     kept = [pool for pool in usable if pool[0] >= dust_usd and pool[0] / total >= dust_share]
     if not kept:
-        return None
+        return None, "dust"
     kept.sort(key=lambda pool: pool[0], reverse=True)
     target = sum((pool[0] for pool in kept), start=Decimal(0)) * cover_share
     covered = Decimal(0)
@@ -334,8 +343,19 @@ def _material_lock(
             break
     locks = [pool[1] for pool in chosen]
     if any(lock is None for lock in locks):
-        return None
-    return min(lock for lock in locks if lock is not None)
+        return None, "blind"
+    return min(lock for lock in locks if lock is not None), ""
+
+
+def _material_lock(
+    pools: list[tuple[Decimal, Decimal | None, Decimal | None, str]],
+    dust_usd: Decimal,
+    dust_share: Decimal,
+    cover_share: Decimal,
+) -> Decimal | None:
+    """Min lock on the pools that cover the real liquidity. Dust is ignored."""
+    locked, _issue = _lock_reading(pools, dust_usd, dust_share, cover_share)
+    return locked
 
 
 def _deepest_quote(
@@ -349,20 +369,42 @@ def _deepest_quote(
     return deepest[0], quote
 
 
-def _insider_pct(rug_row: dict[str, object] | None) -> Decimal | None:
-    """Sum of insiderNetworks currentHolding over raw token.supply, in percent.
+def _insider_reading(rug_row: dict[str, object] | None) -> tuple[Decimal | None, str]:
+    """Percent and raw state. A complete report with null or no list is zero, not blind.
 
-    currentHolding is the raw token amount, the same units as token.supply.
-    A missing insiderNetworks list is blind. An empty list is zero.
+    currentHolding is raw token units, the same scale as token.supply.
+    Rugcheck sends null when it found no network. It does not send an empty list.
     """
-    if rug_row is None or "insiderNetworks" not in rug_row:
-        return None
-    raw = rug_row.get("insiderNetworks")
-    if raw is None or not isinstance(raw, list):
-        return None
+    if rug_row is None:
+        return None, "absent"
+    supply, complete, state, raw = _insider_parts(rug_row)
+    if state != "list":
+        return (Decimal(0) if complete else None), state
+    total = _network_total(raw)
+    if total is None or supply is None or supply <= 0:
+        return None, "malformed" if total is None else state
+    return total / supply * Decimal(100), "list"
+
+
+def _insider_parts(
+    rug_row: dict[str, object],
+) -> tuple[Decimal | None, bool, str, list[object] | None]:
     supply = parse_decimal(_get(_dict(rug_row.get("token")), "supply"))
-    if supply is None or supply <= 0:
-        return None
+    holders = rug_row.get("topHolders")
+    complete = supply is not None and supply > 0 and isinstance(holders, list) and bool(holders)
+    raw = rug_row.get("insiderNetworks") if "insiderNetworks" in rug_row else "missing"
+    if raw == "missing":
+        return supply, complete, "absent", None
+    if raw is None:
+        return supply, complete, "null", None
+    if not isinstance(raw, list):
+        return supply, complete, "malformed", None
+    return supply, complete, "list", raw
+
+
+def _network_total(raw: list[object] | None) -> Decimal | None:
+    if not raw:
+        return Decimal(0)
     total = Decimal(0)
     for item in raw:
         row = _dict(item)
@@ -372,7 +414,35 @@ def _insider_pct(rug_row: dict[str, object] | None) -> Decimal | None:
         if held is None:
             return None
         total += held
-    return total / supply * Decimal(100)
+    return total
+
+
+def _graph_count(rug_row: dict[str, object] | None) -> int | None:
+    if rug_row is None:
+        return None
+    value = rug_row.get("graphInsidersDetected")
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value
+
+
+def _top10_all(holders: list[object] | None) -> Decimal | None:
+    """Top 10 including the pool vault. The gate uses the vault-excluded figure."""
+    if holders is None:
+        return None
+    pcts: list[Decimal] = []
+    for row in holders:
+        holder = _dict(row)
+        if holder is None:
+            return None
+        pct = parse_decimal(holder.get("pct"))
+        if pct is None:
+            return None
+        pcts.append(pct)
+    if not pcts:
+        return Decimal(0)
+    pcts.sort(reverse=True)
+    return sum(pcts[:10], start=Decimal(0))
 
 
 def _largest_holder(

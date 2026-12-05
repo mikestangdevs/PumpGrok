@@ -105,7 +105,7 @@ def test_gates_fail_closed_when_a_fact_is_missing() -> None:
     cfg = load_funnel_config()
     result = evaluate_gates(_facts(lp_locked_pct=None, lp_kind="missing"), cfg)
     assert not result.passed
-    assert "blind_lp" in result.reasons
+    assert "lp_blind" in result.reasons
 
 
 def test_bonding_curve_lock_is_not_an_amm_lock() -> None:

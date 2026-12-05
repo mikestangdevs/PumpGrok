@@ -31,6 +31,7 @@ ALLOWED_HOSTS = frozenset(
         "api.rugcheck.xyz",
         "lite-api.jup.ag",
         "pumpportal.fun",
+        "api.mainnet-beta.solana.com",
     }
 )
 
@@ -128,6 +129,7 @@ class FunnelConfig:
     lab_horizons: tuple[int, ...]
     lab_min_n: int
     forward_marks_per_poll: int
+    solana_rpc: str
 
 
 def packaged_config_path() -> Path:
@@ -246,6 +248,7 @@ def _build(raw: object) -> FunnelConfig:
         lab_horizons=_int_list(funnel, "lab_horizons", 60, 86_400 * 14),
         lab_min_n=_int(funnel, "lab_min_n", 1, 10_000),
         forward_marks_per_poll=_int(funnel, "forward_marks_per_poll", 0, 10),
+        solana_rpc=_url(sources, "solana_rpc", scheme="https", mint_template=False),
     )
 
 

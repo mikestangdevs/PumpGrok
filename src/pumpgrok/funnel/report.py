@@ -227,6 +227,15 @@ def _lab_lines(cfg: FunnelConfig) -> list[str]:
         key = (str(mark["mint"]), int(mark["eval_ms"]))
         by_eval.setdefault(key, []).append((int(mark["horizon_s"]), Decimal(text)))
     lines = [f"  observations: {len(rows)} forward_scheduled: {scheduled} forward_filled: {filled}"]
+    for row in rows[:8]:
+        lines.append(
+            "  "
+            f"{row['symbol']} insider={_cell(row, 'insider_state')} "
+            f"pool_usd={_cell(row, 'deepest_pool_usd') or '-'} "
+            f"sol={_cell(row, 'onchain_quote_sol') or '-'} "
+            f"top10={_cell(row, 'top10_without_pool') or '-'} "
+            f"top10_with_pool={_cell(row, 'top10_with_pool') or '-'}"
+        )
     lines.extend(_rule_lines(rows, by_eval, cfg.lab_min_n))
     dips = tp = dead3 = dead6 = 0
     for row in rows:
@@ -245,6 +254,12 @@ def _lab_lines(cfg: FunnelConfig) -> list[str]:
         f"dead_money_3h={dead3} dead_money_6h={dead6}"
     )
     return lines
+
+
+def _cell(row: sqlite3.Row, name: str) -> str:
+    if name not in set(row.keys()):
+        return ""
+    return str(row[name])
 
 
 def _rule_lines(

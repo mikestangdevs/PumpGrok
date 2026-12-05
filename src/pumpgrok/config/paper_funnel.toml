@@ -29,6 +29,7 @@ dexscreener_boosts = "https://api.dexscreener.com/token-boosts/latest/v1"
 dexscreener_token = "https://api.dexscreener.com/tokens/v1/solana/{mint}"
 jupiter_quote = "https://lite-api.jup.ag/swap/v1/quote"
 coingecko_markets = "https://api.coingecko.com/api/v3/coins/markets"
+solana_rpc = "https://api.mainnet-beta.solana.com"
 rugcheck_min_interval_seconds = "0.5"
 dexscreener_min_interval_seconds = "0.25"
 

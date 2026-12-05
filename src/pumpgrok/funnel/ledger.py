@@ -239,7 +239,14 @@ CREATE TABLE IF NOT EXISTS lab_observations (
   eval_slot TEXT NOT NULL,
   runup_pct TEXT NOT NULL,
   normalized_name TEXT NOT NULL,
-  config_version TEXT NOT NULL DEFAULT ''
+  config_version TEXT NOT NULL DEFAULT '',
+  insider_state TEXT NOT NULL DEFAULT '',
+  graph_insiders TEXT NOT NULL DEFAULT '',
+  deepest_pool_usd TEXT NOT NULL DEFAULT '',
+  onchain_quote_sol TEXT NOT NULL DEFAULT '',
+  top10_with_pool TEXT NOT NULL DEFAULT '',
+  top10_without_pool TEXT NOT NULL DEFAULT '',
+  onchain_lp_burned TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS forward_marks (
   id INTEGER PRIMARY KEY,
@@ -793,6 +800,13 @@ class Ledger:
         eval_slot: int | None,
         runup_pct: Decimal | None,
         normalized_name: str,
+        insider_state: str = "",
+        graph_insiders: int | None = None,
+        deepest_pool_usd: Decimal | None = None,
+        onchain_quote_sol: Decimal | None = None,
+        top10_with_pool: Decimal | None = None,
+        top10_without_pool: Decimal | None = None,
+        onchain_lp_burned: bool | None = None,
     ) -> None:
         self._conn().execute(
             """
@@ -800,8 +814,10 @@ class Ledger:
               mint, symbol, ts, epoch_ms, passed, reasons, price_usd, total_holders,
               holders_growth, largest_holder_pct, insider_group_size, insider_network_pct,
               creator_token_count, token_flags, clone_name, btc_1h, sol_1h,
-              graduations_per_hour, eval_slot, runup_pct, normalized_name, config_version
-            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+              graduations_per_hour, eval_slot, runup_pct, normalized_name, config_version,
+              insider_state, graph_insiders, deepest_pool_usd, onchain_quote_sol,
+              top10_with_pool, top10_without_pool, onchain_lp_burned
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             """,
             (
                 mint,
@@ -826,6 +842,13 @@ class Ledger:
                 _opt(runup_pct),
                 normalized_name,
                 self.config_version,
+                insider_state,
+                "" if graph_insiders is None else str(graph_insiders),
+                _opt(deepest_pool_usd),
+                _opt(onchain_quote_sol),
+                _opt(top10_with_pool),
+                _opt(top10_without_pool),
+                "" if onchain_lp_burned is None else ("1" if onchain_lp_burned else "0"),
             ),
         )
         self._conn().commit()
