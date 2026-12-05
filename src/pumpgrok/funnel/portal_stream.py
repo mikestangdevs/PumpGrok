@@ -1,7 +1,8 @@
-"""PumpPortal public data stream. Subscribe to new tokens and migrations only.
+"""PumpPortal public data stream. Subscribe to migrations only.
 
-Trade subscriptions are not sent. The URL is not allowed to carry a query,
-so a wallet-bearing API key cannot be attached here.
+New-token subscriptions are not sent. Bonding-curve creates cannot pass the
+LP gate. The URL is not allowed to carry a query, so a wallet-bearing API
+key cannot be attached here.
 """
 
 from __future__ import annotations
@@ -12,21 +13,24 @@ import logging
 
 from websockets.asyncio.client import ClientConnection, connect
 
-from pumpgrok.funnel.http_json import MintQueues, valid_pump_mint
+from pumpgrok.funnel.http_json import valid_pump_mint
+from pumpgrok.funnel.migrations import MigrationBook
 from pumpgrok.replay.clock import Clock
 
-__all__ = ["PortalStream"]
+__all__ = ["SUBSCRIBE_METHODS", "PortalStream"]
 
 log = logging.getLogger("pumpgrok.funnel")
+
+SUBSCRIBE_METHODS = ("subscribeMigration",)
 
 
 class PortalStream:
     """Background reader. Failures stay in this task and never stop the HTTP poll."""
 
-    def __init__(self, url: str, clock: Clock, queues: MintQueues) -> None:
+    def __init__(self, url: str, clock: Clock, book: MigrationBook) -> None:
         self._url = url
         self._clock = clock
-        self._queues = queues
+        self._book = book
         self._stop = False
         self._task: asyncio.Task[None] | None = None
         self.connected = False
@@ -73,11 +77,11 @@ class PortalStream:
             max_size=1_000_000,
             user_agent_header="PumpGrokPaper/0.1",
         ) as ws:
-            await ws.send(json.dumps({"method": "subscribeNewToken"}))
-            await ws.send(json.dumps({"method": "subscribeMigration"}))
+            for method in SUBSCRIBE_METHODS:
+                await ws.send(json.dumps({"method": method}))
             self.connected = True
             self.last_error = ""
-            log.info("pumpportal subscribed to new tokens and migrations")
+            log.info("pumpportal subscribed to migrations")
             while not self._stop:
                 await self._recv(ws)
         self.connected = False
@@ -105,7 +109,7 @@ class PortalStream:
         if not isinstance(mint, str) or not valid_pump_mint(mint):
             return
         tx_type = str(payload.get("txType", "")).lower()
-        if tx_type == "migrate":
-            self._queues.add_listed([mint])
-        else:
-            self._queues.add_fresh([mint])
+        if tx_type != "migrate":
+            return
+        if self._book.note(mint, int(self._clock.now() * 1000)):
+            log.info("migration queued mint=%s", mint)

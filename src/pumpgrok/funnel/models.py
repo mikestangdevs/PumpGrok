@@ -28,7 +28,7 @@ class TokenFacts:
     lp_locked_pct: Decimal | None
     lp_kind: str
     top10_holder_pct: Decimal | None
-    sniper_bundle_pct: Decimal | None
+    insider_network_pct: Decimal | None
     volume_m5_usd: Decimal | None
     volume_h1_usd: Decimal | None
     liquidity_usd: Decimal | None
@@ -46,6 +46,20 @@ class TokenFacts:
     pair_created_ms: int | None = None
     honeypot_flagged: bool | None = None
     largest_holder_pct: Decimal | None = None
+    quote_reserve_sol: Decimal | None = None
+    decimals: int | None = None
+    total_holders: int | None = None
+    insider_group_size: int | None = None
+    creator_token_count: int | None = None
+    token_flags: str = ""
+    h24_pct: Decimal | None = None
+    lp_issue: str = ""
+    insider_state: str = ""
+    graph_insiders: int | None = None
+    deepest_pool_usd: Decimal | None = None
+    onchain_quote_sol: Decimal | None = None
+    top10_with_pool_pct: Decimal | None = None
+    onchain_lp_burned: bool | None = None
     smart_wallets_inside: int | None = None
     smart_wallets_selling: int | None = None
 
@@ -70,6 +84,9 @@ class Mark:
     sells_m5: int | None = None
     top_holder_pct: Decimal | None = None
     lp_locked_pct: Decimal | None = None
+    dex_status: int | None = None
+    pair_present: bool | None = None
+    holders: tuple[tuple[str, Decimal], ...] = ()
 
 
 @dataclass
@@ -100,6 +117,8 @@ class Position:
     stages_done: int = 1
     entry_top_holder_pct: Decimal = Decimal(0)
     entry_lp_locked_pct: Decimal = Decimal(0)
+    config_version: str = ""
+    empty_pair_streak: int = 0
 
 
 @dataclass(frozen=True)

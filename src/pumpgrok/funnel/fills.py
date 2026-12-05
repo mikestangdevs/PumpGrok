@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from decimal import Decimal
 
-__all__ = ["BuyFill", "SellFill", "buy_fill", "sell_fill"]
+__all__ = ["BuyFill", "SellFill", "buy_fill", "scaled_slippage_bps", "sell_fill"]
 
 
 @dataclass(frozen=True)
@@ -29,6 +29,26 @@ class SellFill:
     fee_usd: Decimal
     slippage_usd: Decimal
     pnl_usd: Decimal
+
+
+def scaled_slippage_bps(
+    slippage_bps: int,
+    liquidity_usd: Decimal | None,
+    *,
+    below_usd: Decimal,
+    cap_bps: int,
+) -> int:
+    """Keep the configured slippage while the pool is at least below_usd.
+
+    A thinner pool scales slippage up in proportion to  below_usd / depth, and
+    never past cap_bps. The entry floor stays above below_usd unless the file
+    is edited.
+    """
+    if liquidity_usd is None or liquidity_usd <= 0 or liquidity_usd >= below_usd:
+        return slippage_bps
+    scaled = (Decimal(slippage_bps) * below_usd / liquidity_usd).to_integral_value()
+    capped = min(Decimal(cap_bps), max(Decimal(slippage_bps), scaled))
+    return int(capped)
 
 
 def _rates(fee_bps: int, slippage_bps: int) -> tuple[Decimal, Decimal]:

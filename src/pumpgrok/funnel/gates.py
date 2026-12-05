@@ -19,10 +19,10 @@ def evaluate_gates(facts: TokenFacts, cfg: FunnelConfig) -> GateResult:
     _ceiling(reasons, facts.top10_holder_pct, cfg.max_top10_holder_pct, "top10", "top10_holders")
     _ceiling(
         reasons,
-        facts.sniper_bundle_pct,
-        cfg.max_sniper_bundle_pct,
-        "sniper_bundle",
-        "sniper_bundle",
+        facts.insider_network_pct,
+        cfg.max_insider_network_pct,
+        "insider_network",
+        "insider_network",
     )
     _volume(reasons, facts, cfg)
     _liquidity(reasons, facts, cfg)
@@ -41,7 +41,8 @@ def evaluate_gates(facts: TokenFacts, cfg: FunnelConfig) -> GateResult:
     elif facts.rugged:
         reasons.append("rugged")
     if cfg.reject_danger_risks and facts.danger_risks:
-        reasons.extend(f"danger:{name}" for name in facts.danger_risks[:3])
+        names = [name for name in facts.danger_risks if name.lower() != "low liquidity"]
+        reasons.extend(f"danger:{name}" for name in names[:3])
     if reasons:
         return GateResult(False, tuple(reasons))
     return GateResult(True, ())
@@ -58,8 +59,11 @@ def _lp(reasons: list[str], facts: TokenFacts, cfg: FunnelConfig) -> None:
     if facts.lp_kind == "bonding_curve":
         reasons.append("lp_bonding_curve")
         return
+    if facts.lp_issue == "dust":
+        reasons.append("lp_dust_pool")
+        return
     if facts.lp_locked_pct is None:
-        reasons.append("blind_lp")
+        reasons.append("lp_blind")
         return
     if facts.lp_locked_pct < cfg.min_lp_locked_pct:
         reasons.append("lp_locked")
@@ -98,6 +102,10 @@ def _liquidity(reasons: list[str], facts: TokenFacts, cfg: FunnelConfig) -> None
         reasons.append("blind_liquidity")
     elif facts.liquidity_usd < cfg.min_entry_liquidity_usd:
         reasons.append("liquidity_floor")
+    if facts.quote_reserve_sol is None:
+        reasons.append("blind_quote")
+    elif facts.quote_reserve_sol < cfg.min_quote_reserve_sol:
+        reasons.append("quote_reserve")
 
 
 def _creator_cap(reasons: list[str], facts: TokenFacts, cfg: FunnelConfig) -> None:

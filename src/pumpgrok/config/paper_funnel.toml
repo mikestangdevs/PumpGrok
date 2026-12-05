@@ -4,6 +4,7 @@
 [funnel]
 ledger_path = "var/paper_funnel.sqlite"
 kill_switch_file = "var/desk/KILLSWITCH"
+config_version = "2026-12-05-paper"
 poll_seconds = 15
 max_evaluations_per_poll = 3
 reevaluate_seconds = 600
@@ -12,6 +13,12 @@ dev_sell_poll_seconds = 15
 rug_recheck_seconds = 15
 scout_interval_seconds = 300
 scout_max_mints = 10
+# Seconds after a migrate event, in addition to min_age_seconds.
+eval_followup_seconds = [1200, 2400]
+# Lab marks after each evaluation. 3h is only for the dead-money what-if.
+lab_horizons = [3600, 10800, 21600, 86400]
+lab_min_n = 30
+forward_marks_per_poll = 2
 
 [sources]
 pumpportal_ws = "wss://pumpportal.fun/api/data"
@@ -20,20 +27,30 @@ rugcheck_report = "https://api.rugcheck.xyz/v1/tokens/{mint}/report"
 dexscreener_profiles = "https://api.dexscreener.com/token-profiles/latest/v1"
 dexscreener_boosts = "https://api.dexscreener.com/token-boosts/latest/v1"
 dexscreener_token = "https://api.dexscreener.com/tokens/v1/solana/{mint}"
+jupiter_quote = "https://lite-api.jup.ag/swap/v1/quote"
+coingecko_markets = "https://api.coingecko.com/api/v3/coins/markets"
+solana_rpc = "https://api.mainnet-beta.solana.com"
 rugcheck_min_interval_seconds = "0.5"
 dexscreener_min_interval_seconds = "0.25"
 
 [gates]
 # LP percent is locked-or-burned on a graduated AMM. A bonding curve is not a pass.
 min_lp_locked_pct = "90"
+# Ignore pools under this USD or under this share of liquidity, then require
+# the lock on the pools that cover lp_cover_share of what remains.
+lp_dust_usd = "500"
+lp_dust_share = "0.05"
+lp_cover_share = "0.95"
 max_top10_holder_pct = "30"
-max_sniper_bundle_pct = "20"
+max_insider_network_pct = "20"
 max_creator_holder_pct = "5"
 # Real 5-minute USD volume on the deepest DexScreener pool.
 min_volume_m5_usd = "3000"
 # 3 means the 5-minute print is at least 3x the hour's average pace.
 min_m5_vs_hour_multiple = "3"
-min_entry_liquidity_usd = "20000"
+min_entry_liquidity_usd = "8000"
+# WSOL quote on the deepest pool. About half of an 8000 USD two-sided pool.
+min_quote_reserve_sol = "70"
 min_age_seconds = 600
 # Reject a mint already up this many percent in the last hour.
 max_runup_pct = "300"
@@ -41,6 +58,8 @@ honeypot_min_buys_h1 = 20
 # Rugcheck danger rows (for example a creator with a rug history) reject the mint.
 reject_danger_risks = true
 reject_honeypot_risk = true
+# Jupiter priceImpactPct is a ratio. 0.10 rejects a sell quote worse than 10 percent.
+sell_impact_max = "0.10"
 
 [risk]
 ticket_usd = "25"
@@ -51,6 +70,9 @@ daily_loss_halt_pct = "0.05"
 # 125 bps each side is 2.5 percent round trip, before slippage.
 fee_bps_per_side = 125
 slippage_bps = 100
+# A pool under this USD uses more slippage, up to the cap. The entry floor is higher.
+slippage_scales_below_usd = "5000"
+max_scaled_slippage_bps = 500
 
 [exits]
 hard_stop_pct = "-0.25"
@@ -65,6 +87,11 @@ dev_sell_drop_pct_points = "0"
 dev_abort_holder_pct = "25"
 whale_dump_pct_points = "5"
 panic_sell_multiple = "3"
+# Twelve DexScreener 200s with no pair. HTTP errors do not count.
+no_price_polls = 12
+# Logged only. A top holder falling this many points inside the window does not sell.
+holder_dump_points = "8"
+holder_dump_window_seconds = 300
 
 [[exits.take_profit]]
 gain_pct = "0.50"

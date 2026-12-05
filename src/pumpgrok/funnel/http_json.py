@@ -6,6 +6,7 @@ import json
 import logging
 from collections import deque
 from collections.abc import Callable
+from dataclasses import dataclass
 from decimal import Decimal
 from urllib.parse import urlsplit
 
@@ -13,7 +14,7 @@ import httpx
 
 from pumpgrok.replay.clock import Clock
 
-__all__ = ["MintQueues", "PublicJson", "valid_pump_mint"]
+__all__ = ["HttpResult", "MintQueues", "PublicJson", "valid_pump_mint"]
 
 log = logging.getLogger("pumpgrok.funnel")
 
@@ -22,10 +23,19 @@ _QUEUE_CAP = 400
 
 
 def valid_pump_mint(mint: str) -> bool:
-    """pump.fun mints end in the suffix pump and are base58."""
-    if not mint.endswith("pump") or not 32 <= len(mint) <= 44:
+    """A Solana mint is base58 and 32 to 44 characters. The pump suffix is not required."""
+    if not 32 <= len(mint) <= 44:
         return False
     return all(char in _ALPHABET for char in mint)
+
+
+@dataclass(frozen=True)
+class HttpResult:
+    """status 0 means the request did not complete. body is set only for HTTP 200."""
+
+    status: int
+    body: object | None
+    retry_after: float | None = None
 
 
 class MintQueues:
@@ -98,6 +108,10 @@ class PublicJson:
         await self._client.aclose()
 
     async def get_json(self, url: str) -> object | None:
+        result = await self.get(url)
+        return result.body
+
+    async def get(self, url: str) -> HttpResult:
         host = urlsplit(url).hostname or ""
         await self._pace(host)
         status = 0
@@ -116,9 +130,27 @@ class PublicJson:
         except (httpx.HTTPError, json.JSONDecodeError, ValueError) as exc:
             log.info("public get failed host=%s error=%s", host, type(exc).__name__)
             body = None
+            retry = ""
         finally:
             self._on_status(host, status, limit, remaining, retry)
-        return body
+        return HttpResult(status, body if status == 200 else None, _retry_seconds(retry))
+
+    async def post(self, url: str, payload: object) -> HttpResult:
+        host = urlsplit(url).hostname or ""
+        await self._pace(host)
+        status = 0
+        body: object | None = None
+        try:
+            response = await self._client.post(url, json=payload)
+            status = response.status_code
+            if status == 200:
+                body = json.loads(response.text, parse_float=Decimal)
+        except (httpx.HTTPError, json.JSONDecodeError, ValueError) as exc:
+            log.info("public post failed host=%s error=%s", host, type(exc).__name__)
+            body = None
+        finally:
+            self._on_status(host, status, "", "", "")
+        return HttpResult(status, body if status == 200 else None)
 
     async def _pace(self, host: str) -> None:
         gap = self._intervals.get(host, 0.0)
@@ -128,3 +160,13 @@ class PublicJson:
             if delay > 0:
                 await self._clock.sleep(delay)
         self._last[host] = self._clock.monotonic()
+
+
+def _retry_seconds(text: str) -> float | None:
+    stripped = text.strip()
+    if not stripped:
+        return None
+    try:
+        return float(stripped)
+    except ValueError:
+        return None

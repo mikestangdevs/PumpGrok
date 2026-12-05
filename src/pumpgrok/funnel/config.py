@@ -24,7 +24,16 @@ __all__ = [
     "packaged_config_path",
 ]
 
-ALLOWED_HOSTS = frozenset({"api.dexscreener.com", "api.rugcheck.xyz", "pumpportal.fun"})
+ALLOWED_HOSTS = frozenset(
+    {
+        "api.coingecko.com",
+        "api.dexscreener.com",
+        "api.rugcheck.xyz",
+        "lite-api.jup.ag",
+        "pumpportal.fun",
+        "api.mainnet-beta.solana.com",
+    }
+)
 
 
 class FunnelConfigError(ValueError):
@@ -60,7 +69,7 @@ class FunnelConfig:
     dexscreener_token: str
     min_lp_locked_pct: Decimal
     max_top10_holder_pct: Decimal
-    max_sniper_bundle_pct: Decimal
+    max_insider_network_pct: Decimal
     min_volume_m5_usd: Decimal
     min_m5_vs_hour_multiple: Decimal
     min_entry_liquidity_usd: Decimal
@@ -103,6 +112,24 @@ class FunnelConfig:
     signal_outcome_poll_seconds: int
     signal_max_outcome_marks: int
     callers: tuple[CallerWeight, ...]
+    config_version: str
+    min_quote_reserve_sol: Decimal
+    lp_dust_usd: Decimal
+    lp_dust_share: Decimal
+    lp_cover_share: Decimal
+    eval_followup_seconds: tuple[int, ...]
+    slippage_scales_below_usd: Decimal
+    max_scaled_slippage_bps: int
+    jupiter_quote: str
+    coingecko_markets: str
+    sell_impact_max: Decimal
+    no_price_polls: int
+    holder_dump_points: Decimal
+    holder_dump_window_seconds: int
+    lab_horizons: tuple[int, ...]
+    lab_min_n: int
+    forward_marks_per_poll: int
+    solana_rpc: str
 
 
 def packaged_config_path() -> Path:
@@ -157,7 +184,7 @@ def _build(raw: object) -> FunnelConfig:
         dexscreener_token=_url(sources, "dexscreener_token", scheme="https", mint_template=True),
         min_lp_locked_pct=_dec(gates, "min_lp_locked_pct", Decimal(0), Decimal(100)),
         max_top10_holder_pct=_dec(gates, "max_top10_holder_pct", Decimal(0), Decimal(100)),
-        max_sniper_bundle_pct=_dec(gates, "max_sniper_bundle_pct", Decimal(0), Decimal(100)),
+        max_insider_network_pct=_dec(gates, "max_insider_network_pct", Decimal(0), Decimal(100)),
         min_volume_m5_usd=_dec(gates, "min_volume_m5_usd", Decimal(0), Decimal("1000000000")),
         min_m5_vs_hour_multiple=_dec(gates, "min_m5_vs_hour_multiple", Decimal(0), Decimal(100)),
         min_entry_liquidity_usd=_dec(
@@ -202,6 +229,26 @@ def _build(raw: object) -> FunnelConfig:
         signal_outcome_poll_seconds=_int(signals, "outcome_poll_seconds", 5, 86_400),
         signal_max_outcome_marks=_int(signals, "max_outcome_marks_per_poll", 0, 10),
         callers=_callers(signals),
+        config_version=_version(funnel),
+        min_quote_reserve_sol=_dec(gates, "min_quote_reserve_sol", Decimal(0), Decimal("1000000")),
+        lp_dust_usd=_dec(gates, "lp_dust_usd", Decimal(0), Decimal("1000000")),
+        lp_dust_share=_dec(gates, "lp_dust_share", Decimal(0), Decimal(1)),
+        lp_cover_share=_dec(gates, "lp_cover_share", Decimal("0.5"), Decimal(1)),
+        eval_followup_seconds=_int_list(funnel, "eval_followup_seconds", 60, 86_400),
+        slippage_scales_below_usd=_dec(
+            risk, "slippage_scales_below_usd", Decimal(0), Decimal("1000000")
+        ),
+        max_scaled_slippage_bps=_int(risk, "max_scaled_slippage_bps", 0, 5_000),
+        jupiter_quote=_url(sources, "jupiter_quote", scheme="https", mint_template=False),
+        coingecko_markets=_url(sources, "coingecko_markets", scheme="https", mint_template=False),
+        sell_impact_max=_dec(gates, "sell_impact_max", Decimal(0), Decimal(1)),
+        no_price_polls=_int(exits, "no_price_polls", 1, 1000),
+        holder_dump_points=_dec(exits, "holder_dump_points", Decimal(0), Decimal(100)),
+        holder_dump_window_seconds=_int(exits, "holder_dump_window_seconds", 30, 3600),
+        lab_horizons=_int_list(funnel, "lab_horizons", 60, 86_400 * 14),
+        lab_min_n=_int(funnel, "lab_min_n", 1, 10_000),
+        forward_marks_per_poll=_int(funnel, "forward_marks_per_poll", 0, 10),
+        solana_rpc=_url(sources, "solana_rpc", scheme="https", mint_template=False),
     )
 
 
@@ -220,6 +267,27 @@ def _path(table: dict[str, object], name: str) -> Path:
     if path.is_absolute():
         return path
     return Path.cwd() / path
+
+
+def _version(table: dict[str, object]) -> str:
+    value = table.get("config_version")
+    if not isinstance(value, str) or not value.isascii() or not value.strip():
+        raise FunnelConfigError("config_version must be ascii text")
+    if any(char.isspace() for char in value):
+        raise FunnelConfigError("config_version must be one token")
+    return value
+
+
+def _int_list(table: dict[str, object], name: str, low: int, high: int) -> tuple[int, ...]:
+    raw = table.get(name)
+    if not isinstance(raw, list) or not raw:
+        raise FunnelConfigError(f"{name} must be a list of integers")
+    values: list[int] = []
+    for item in raw:
+        if isinstance(item, bool) or not isinstance(item, int) or item < low or item > high:
+            raise FunnelConfigError(f"{name} must be integers from {low} to {high}")
+        values.append(item)
+    return tuple(values)
 
 
 def _int(table: dict[str, object], name: str, low: int, high: int) -> int:
