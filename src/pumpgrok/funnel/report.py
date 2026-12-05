@@ -1,0 +1,151 @@
+"""ASCII performance report from the paper-funnel blotter."""
+
+from __future__ import annotations
+
+from decimal import Decimal
+from pathlib import Path
+
+from pumpgrok.funnel.config import FunnelConfig
+from pumpgrok.funnel.cycle import unrealized_pnl
+from pumpgrok.funnel.ledger import Ledger
+from pumpgrok.funnel.models import Position
+
+__all__ = ["render_report"]
+
+
+def render_report(cfg: FunnelConfig, *, day: str | None = None) -> str:
+    """Daily and all-time paper numbers. Read-only: a missing file is an empty report."""
+    if not cfg.ledger_path.is_file():
+        return f"paper funnel ledger: no file yet at {cfg.ledger_path}\n"
+    ledger = Ledger.read(cfg.ledger_path)
+    try:
+        closed = ledger.closed_positions()
+        opened = ledger.open_positions()
+    finally:
+        ledger.close()
+    scoped = [pos for pos in closed if day is None or pos.closed_ts.startswith(day)]
+    lines = [
+        "PumpGrok paper funnel",
+        f"ledger: {cfg.ledger_path}",
+        f"scope: {day or 'all closed positions'}",
+        f"paper equity usd: {_fmt(cfg.paper_equity_usd)}",
+        f"closed positions: {len(scoped)}",
+    ]
+    lines.extend(_outcome_lines(scoped, cfg.paper_equity_usd))
+    lines.append("daily realized pnl usd:")
+    daily = _daily(closed)
+    if not daily:
+        lines.append("  (none)")
+    else:
+        lines.extend(f"  {stamp} {_fmt(pnl)}" for stamp, pnl in daily)
+    lines.append(f"open positions: {len(opened)}")
+    unrealized = sum((unrealized_pnl(pos, cfg) for pos in opened), start=Decimal(0))
+    lines.append(f"open unrealized usd (last mark, after fees and slippage): {_fmt(unrealized)}")
+    for pos in opened:
+        lines.append(
+            f"  {pos.position_id} {pos.symbol} {pos.mint} cost {_fmt(pos.cost_usd_remaining)}"
+            f" last {_fmt(pos.last_price)} reason {pos.last_reason}"
+        )
+    lines.append("gate rejections:")
+    counts = ledger_counts(cfg.ledger_path)
+    if not counts:
+        lines.append("  (none)")
+    else:
+        lines.extend(f"  {name} {count}" for name, count in counts[:12])
+    lines.append("rate limit observations:")
+    rates = ledger_rates(cfg.ledger_path)
+    if not rates:
+        lines.append("  (none)")
+    else:
+        for host, status, count, remaining in rates:
+            lines.append(f"  {host} status={status} count={count} remaining_min={remaining or '-'}")
+    lines.append(
+        "fees: "
+        f"{cfg.fee_bps_per_side} bps each side "
+        f"({cfg.fee_bps_per_side * 2} bps round trip) "
+        f"plus {cfg.slippage_bps} bps slippage each side"
+    )
+    return "\n".join(lines) + "\n"
+
+
+def _outcome_lines(closed: list[Position], equity: Decimal) -> list[str]:
+    if not closed:
+        return [
+            "win rate: n/a",
+            "avg win usd: n/a",
+            "avg loss usd: n/a",
+            "expectancy usd: n/a",
+            "max drawdown fraction: n/a",
+            "max drawdown usd: n/a",
+        ]
+    pnls = [pos.realized_pnl_usd for pos in closed]
+    wins = [pnl for pnl in pnls if pnl > 0]
+    losses = [pnl for pnl in pnls if pnl < 0]
+    count = Decimal(len(pnls))
+    win_rate = Decimal(len(wins)) / count
+    avg_win = _mean(wins)
+    avg_loss = _mean([-pnl for pnl in losses])
+    expectancy = sum(pnls, start=Decimal(0)) / count
+    fraction, dollars = _drawdown(pnls, equity)
+    return [
+        f"win rate: {_fmt(win_rate)}",
+        f"avg win usd: {_fmt(avg_win)}",
+        f"avg loss usd: {_fmt(avg_loss)}",
+        f"expectancy usd: {_fmt(expectancy)}",
+        f"max drawdown fraction: {_fmt(fraction)}",
+        f"max drawdown usd: {_fmt(dollars)}",
+    ]
+
+
+def _daily(closed: list[Position]) -> list[tuple[str, Decimal]]:
+    buckets: dict[str, Decimal] = {}
+    for pos in closed:
+        day = (pos.closed_ts or "")[:10]
+        if len(day) != 10:
+            continue
+        buckets[day] = buckets.get(day, Decimal(0)) + pos.realized_pnl_usd
+    return sorted(buckets.items())
+
+
+def _drawdown(pnls: list[Decimal], equity: Decimal) -> tuple[Decimal, Decimal]:
+    cursor = equity
+    peak = equity
+    worst_fraction = Decimal(0)
+    worst_usd = Decimal(0)
+    for pnl in pnls:
+        cursor += pnl
+        peak = max(peak, cursor)
+        if peak <= 0:
+            continue
+        drop = peak - cursor
+        fraction = drop / peak
+        if fraction > worst_fraction:
+            worst_fraction = fraction
+            worst_usd = drop
+    return worst_fraction, worst_usd
+
+
+def _mean(values: list[Decimal]) -> Decimal:
+    if not values:
+        return Decimal(0)
+    return sum(values, start=Decimal(0)) / Decimal(len(values))
+
+
+def _fmt(value: Decimal) -> str:
+    return format(value.quantize(Decimal("0.00000001")), "f")
+
+
+def ledger_counts(path: Path) -> list[tuple[str, int]]:
+    ledger = Ledger.read(path)
+    try:
+        return ledger.rejection_counts()
+    finally:
+        ledger.close()
+
+
+def ledger_rates(path: Path) -> list[tuple[str, int, int, str]]:
+    ledger = Ledger.read(path)
+    try:
+        return ledger.rate_summary()
+    finally:
+        ledger.close()

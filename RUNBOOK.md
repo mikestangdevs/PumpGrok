@@ -1,0 +1,88 @@
+# Paper session runbook
+
+The unattended loop is `pumpgrok paper session`. It reads public PumpPortal, Rugcheck, and DexScreener data, applies the gates in `src/pumpgrok/config/paper_funnel.toml`, and writes `var/paper_funnel.sqlite`. It does not take a private key. Live mode exits 3.
+
+Run it from the repository root so the relative ledger path lands in `var/`.
+
+## One session
+
+```bash
+uv sync --frozen --group dev
+uv run pumpgrok paper session --minutes 30
+uv run pumpgrok paper report
+```
+
+`--minutes 0` (the default) runs until the process is stopped. A day filter is `uv run pumpgrok paper report --day YYYY-MM-DD`.
+
+The report prints closed-position count, win rate, average win, average loss, expectancy (mean pnl per closed position after fees and slippage), max drawdown, daily realized pnl, open positions, gate rejection counts, and the HTTP status counts observed for each host.
+
+## Kill switch
+
+Either source stops new entries and flattens open paper positions on the next poll:
+
+```bash
+touch var/desk/KILLSWITCH
+```
+
+or start the process with `PUMPGROK_KILLSWITCH=1`. Remove the file and unset the variable to allow entries again. The daily-loss halt (50 USD or 5 percent of paper equity, whichever the config trips) stops new entries and leaves exits running.
+
+## systemd
+
+`/etc/systemd/system/pumpgrok-paper.service`:
+
+```
+[Unit]
+Description=PumpGrok paper funnel
+After=network-online.target
+
+[Service]
+Type=simple
+User=pumpgrok
+WorkingDirectory=/opt/pumpgrok
+Environment=PUMPGROK_PROFILE=paper
+Environment=PATH=/opt/pumpgrok/.venv/bin:/usr/bin
+ExecStart=/opt/pumpgrok/.venv/bin/pumpgrok paper session --config src/pumpgrok/config/paper_funnel.toml
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Install the checkout at `/opt/pumpgrok`, run `uv sync --frozen --group dev` there, then:
+
+```bash
+sudo systemctl enable --now pumpgrok-paper.service
+sudo journalctl -u pumpgrok-paper.service -f
+```
+
+Read the report on the box:
+
+```bash
+cd /opt/pumpgrok && .venv/bin/pumpgrok paper report
+```
+
+Stop the service with `systemctl stop`. Flatten without stopping by `touch /opt/pumpgrok/var/desk/KILLSWITCH`.
+
+## Docker
+
+`docker-compose.yml` stays the pinned fixture-replay desk. It does not start this loop. Build an image from this checkout and run the session beside it:
+
+```bash
+docker build -t pumpgrok:local .
+docker run -d --name pumpgrok-paper \
+  --read-only --tmpfs /tmp:size=64m \
+  --cap-drop ALL --security-opt no-new-privileges:true \
+  -e PUMPGROK_PROFILE=paper \
+  -v pumpgrok-state:/app/var \
+  -v "$PWD/src/pumpgrok/config/paper_funnel.toml:/app/paper_funnel.toml:ro" \
+  pumpgrok:local paper session --config /app/paper_funnel.toml
+docker logs -f pumpgrok-paper
+docker exec pumpgrok-paper pumpgrok paper report --config /app/paper_funnel.toml
+```
+
+The blotter is on the named volume at `/app/var/paper_funnel.sqlite`. Restart the container after a threshold edit. The desk-signer service in compose stays on the `live` profile and is not part of this command.
+
+## What the loop will not do
+
+It will not subscribe to a PumpPortal trade stream, call a URL with a query string, or follow an HTTP redirect. A mint still on the bonding curve fails the LP gate even when a data source reports the curve liquidity as locked. Missing authority, holder, volume, or creator data is a rejection.

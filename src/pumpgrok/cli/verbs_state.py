@@ -55,6 +55,7 @@ from pumpgrok.doctor import (
     installed_job_findings,
 )
 from pumpgrok.execution.live.live_gate import LiveGate, refusal_lines
+from pumpgrok.funnel.command import paper_funnel_command
 from pumpgrok.ledger import operator_choices as oc
 from pumpgrok.ledger.active_set import read_active_param_set
 from pumpgrok.ledger.autonomy import autonomy_rows, read_autonomy
@@ -350,6 +351,8 @@ def _paper(args: argparse.Namespace, settings: Settings) -> int:
     written: no curve price source is bound on the CLI and the RPC curve layout is
     ASSUMED.
     """
+    if args.cmd in {"session", "report"}:
+        return paper_funnel_command(args, settings)
     verb = f"paper {args.cmd}"
     refused = _refuse_forbidden_seat(args.seat, verb)
     if refused is not None:

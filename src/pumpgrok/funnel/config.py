@@ -1,0 +1,234 @@
+"""Load the one paper-funnel threshold file.
+
+URLs are allowlisted public hosts with no query and no key-shaped text.
+Relative ledger and kill-switch paths resolve from the process working directory.
+"""
+
+from __future__ import annotations
+
+import tomllib
+from dataclasses import dataclass
+from decimal import Decimal
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from pumpgrok.config.sections.core import KEY_BEARING_VALUE_RE
+from pumpgrok.funnel.numbers import parse_decimal
+
+__all__ = [
+    "FunnelConfig",
+    "FunnelConfigError",
+    "TakeProfit",
+    "load_funnel_config",
+    "packaged_config_path",
+]
+
+ALLOWED_HOSTS = frozenset({"api.dexscreener.com", "api.rugcheck.xyz", "pumpportal.fun"})
+
+
+class FunnelConfigError(ValueError):
+    """The threshold file is missing or refuses to load."""
+
+
+@dataclass(frozen=True)
+class TakeProfit:
+    """Sell this fraction of the original size once gain_pct is reached."""
+
+    gain_pct: Decimal
+    sell_fraction_of_original: Decimal
+
+
+@dataclass(frozen=True)
+class FunnelConfig:
+    """Thresholds and endpoints. Money and ratios are Decimal."""
+
+    ledger_path: Path
+    kill_switch_file: Path
+    poll_seconds: int
+    max_evaluations_per_poll: int
+    reevaluate_seconds: int
+    request_timeout_seconds: float
+    rugcheck_min_interval_seconds: float
+    dexscreener_min_interval_seconds: float
+    dev_sell_poll_seconds: int
+    pumpportal_ws: str
+    rugcheck_new_tokens: str
+    rugcheck_report: str
+    dexscreener_profiles: str
+    dexscreener_boosts: str
+    dexscreener_token: str
+    min_lp_locked_pct: Decimal
+    max_top10_holder_pct: Decimal
+    max_sniper_bundle_pct: Decimal
+    min_volume_m5_usd: Decimal
+    min_m5_vs_hour_multiple: Decimal
+    min_entry_liquidity_usd: Decimal
+    reject_danger_risks: bool
+    ticket_usd: Decimal
+    max_open_positions: int
+    paper_equity_usd: Decimal
+    daily_loss_halt_usd: Decimal
+    daily_loss_halt_pct: Decimal
+    fee_bps_per_side: int
+    slippage_bps: int
+    hard_stop_pct: Decimal
+    trail_activate_gain_pct: Decimal
+    trail_drawdown_pct: Decimal
+    liquidity_drop_pct: Decimal
+    max_hold_seconds: int
+    dev_sell_drop_pct_points: Decimal
+    take_profit: tuple[TakeProfit, ...]
+
+
+def packaged_config_path() -> Path:
+    """The threshold file shipped next to the other desk config."""
+    return Path(__file__).resolve().parents[1] / "config" / "paper_funnel.toml"
+
+
+def load_funnel_config(path: Path | str | None = None) -> FunnelConfig:
+    """Read and validate the threshold file. Raises FunnelConfigError."""
+    resolved = Path(path) if path is not None else packaged_config_path()
+    if not resolved.is_file():
+        raise FunnelConfigError(f"paper funnel config missing: {resolved}")
+    with resolved.open("rb") as handle:
+        raw = tomllib.load(handle)
+    return _build(raw)
+
+
+def _build(raw: object) -> FunnelConfig:
+    if not isinstance(raw, dict):
+        raise FunnelConfigError("config root must be a table")
+    root: dict[str, object] = {str(key): value for key, value in raw.items()}
+    funnel = _table(root, "funnel")
+    sources = _table(root, "sources")
+    gates = _table(root, "gates")
+    risk = _table(root, "risk")
+    exits = _table(root, "exits")
+    return FunnelConfig(
+        ledger_path=_path(funnel, "ledger_path"),
+        kill_switch_file=_path(funnel, "kill_switch_file"),
+        poll_seconds=_int(funnel, "poll_seconds", 1, 3600),
+        max_evaluations_per_poll=_int(funnel, "max_evaluations_per_poll", 1, 20),
+        reevaluate_seconds=_int(funnel, "reevaluate_seconds", 0, 86_400),
+        request_timeout_seconds=_float_seconds(funnel, "request_timeout_seconds"),
+        rugcheck_min_interval_seconds=_float_seconds(sources, "rugcheck_min_interval_seconds"),
+        dexscreener_min_interval_seconds=_float_seconds(
+            sources, "dexscreener_min_interval_seconds"
+        ),
+        dev_sell_poll_seconds=_int(funnel, "dev_sell_poll_seconds", 5, 3600),
+        pumpportal_ws=_url(sources, "pumpportal_ws", scheme="wss", mint_template=False),
+        rugcheck_new_tokens=_url(
+            sources, "rugcheck_new_tokens", scheme="https", mint_template=False
+        ),
+        rugcheck_report=_url(sources, "rugcheck_report", scheme="https", mint_template=True),
+        dexscreener_profiles=_url(
+            sources, "dexscreener_profiles", scheme="https", mint_template=False
+        ),
+        dexscreener_boosts=_url(sources, "dexscreener_boosts", scheme="https", mint_template=False),
+        dexscreener_token=_url(sources, "dexscreener_token", scheme="https", mint_template=True),
+        min_lp_locked_pct=_dec(gates, "min_lp_locked_pct", Decimal(0), Decimal(100)),
+        max_top10_holder_pct=_dec(gates, "max_top10_holder_pct", Decimal(0), Decimal(100)),
+        max_sniper_bundle_pct=_dec(gates, "max_sniper_bundle_pct", Decimal(0), Decimal(100)),
+        min_volume_m5_usd=_dec(gates, "min_volume_m5_usd", Decimal(0), Decimal("1000000000")),
+        min_m5_vs_hour_multiple=_dec(gates, "min_m5_vs_hour_multiple", Decimal(0), Decimal(100)),
+        min_entry_liquidity_usd=_dec(
+            gates, "min_entry_liquidity_usd", Decimal(0), Decimal("1000000000")
+        ),
+        reject_danger_risks=_bool(gates, "reject_danger_risks"),
+        ticket_usd=_dec(risk, "ticket_usd", Decimal("0.01"), Decimal("100000")),
+        max_open_positions=_int(risk, "max_open_positions", 1, 50),
+        paper_equity_usd=_dec(risk, "paper_equity_usd", Decimal(1), Decimal("100000000")),
+        daily_loss_halt_usd=_dec(risk, "daily_loss_halt_usd", Decimal(0), Decimal("100000000")),
+        daily_loss_halt_pct=_dec(risk, "daily_loss_halt_pct", Decimal(0), Decimal(1)),
+        fee_bps_per_side=_int(risk, "fee_bps_per_side", 0, 2_000),
+        slippage_bps=_int(risk, "slippage_bps", 0, 5_000),
+        hard_stop_pct=_dec(exits, "hard_stop_pct", Decimal("-0.99"), Decimal(0)),
+        trail_activate_gain_pct=_dec(exits, "trail_activate_gain_pct", Decimal(0), Decimal(100)),
+        trail_drawdown_pct=_dec(exits, "trail_drawdown_pct", Decimal(0), Decimal("0.99")),
+        liquidity_drop_pct=_dec(exits, "liquidity_drop_pct", Decimal(0), Decimal("0.99")),
+        max_hold_seconds=_int(exits, "max_hold_seconds", 1, 86_400 * 14),
+        dev_sell_drop_pct_points=_dec(exits, "dev_sell_drop_pct_points", Decimal(0), Decimal(100)),
+        take_profit=_ladder(exits),
+    )
+
+
+def _table(root: dict[str, object], name: str) -> dict[str, object]:
+    value = root.get(name)
+    if not isinstance(value, dict):
+        raise FunnelConfigError(f"{name} table missing")
+    return {str(key): item for key, item in value.items()}
+
+
+def _path(table: dict[str, object], name: str) -> Path:
+    value = table.get(name)
+    if not isinstance(value, str) or not value.strip():
+        raise FunnelConfigError(f"{name} must be a path")
+    path = Path(value)
+    if path.is_absolute():
+        return path
+    return Path.cwd() / path
+
+
+def _int(table: dict[str, object], name: str, low: int, high: int) -> int:
+    value = table.get(name)
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise FunnelConfigError(f"{name} must be an integer")
+    if value < low or value > high:
+        raise FunnelConfigError(f"{name} out of range")
+    return value
+
+
+def _bool(table: dict[str, object], name: str) -> bool:
+    value = table.get(name)
+    if not isinstance(value, bool):
+        raise FunnelConfigError(f"{name} must be a boolean")
+    return value
+
+
+def _float_seconds(table: dict[str, object], name: str) -> float:
+    number = _dec(table, name, Decimal(0), Decimal(3600))
+    return float(number)
+
+
+def _dec(table: dict[str, object], name: str, low: Decimal, high: Decimal) -> Decimal:
+    parsed = parse_decimal(table.get(name))
+    if parsed is None or parsed < low or parsed > high:
+        raise FunnelConfigError(f"{name} must be a decimal in range")
+    return parsed
+
+
+def _url(table: dict[str, object], name: str, *, scheme: str, mint_template: bool) -> str:
+    value = table.get(name)
+    if not isinstance(value, str) or any(char.isspace() for char in value):
+        raise FunnelConfigError(f"{name} is not an allowlisted keyless url")
+    if KEY_BEARING_VALUE_RE.search(value):
+        raise FunnelConfigError(f"{name} is not an allowlisted keyless url")
+    parts = urlsplit(value)
+    host_ok = parts.scheme == scheme and parts.hostname in ALLOWED_HOSTS
+    bare = not parts.username and not parts.password and not parts.query and not parts.fragment
+    template_ok = ("{mint}" in parts.path) if mint_template else "{" not in value
+    if not host_ok or not bare or not template_ok:
+        raise FunnelConfigError(f"{name} is not an allowlisted keyless url")
+    return value
+
+
+def _ladder(exits: dict[str, object]) -> tuple[TakeProfit, ...]:
+    raw = exits.get("take_profit")
+    if not isinstance(raw, list) or not raw:
+        raise FunnelConfigError("take_profit ladder missing")
+    steps: list[TakeProfit] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            raise FunnelConfigError("take_profit step invalid")
+        row = {str(key): value for key, value in item.items()}
+        gain = _dec(row, "gain_pct", Decimal(0), Decimal(100))
+        fraction = _dec(row, "sell_fraction_of_original", Decimal("0.01"), Decimal(1))
+        steps.append(TakeProfit(gain, fraction))
+    ordered = tuple(steps)
+    gains = [step.gain_pct for step in ordered]
+    fractions = [step.sell_fraction_of_original for step in ordered]
+    if gains != sorted(gains) or fractions != sorted(fractions):
+        raise FunnelConfigError("take_profit ladder must increase")
+    if ordered[-1].sell_fraction_of_original != Decimal(1):
+        raise FunnelConfigError("take_profit ladder must end at a full sell")
+    return ordered

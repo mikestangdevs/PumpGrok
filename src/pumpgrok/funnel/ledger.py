@@ -1,0 +1,362 @@
+"""SQLite blotter for paper fills, gate decisions, and observed rate limits.
+
+This file is separate from the hash-chained desk ledger. Amounts are decimal text.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from decimal import Decimal
+from pathlib import Path
+from urllib.parse import quote
+
+from pumpgrok.funnel.models import Position, TokenFacts, Trade
+
+__all__ = ["Ledger"]
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS positions (
+  position_id TEXT PRIMARY KEY,
+  mint TEXT NOT NULL,
+  symbol TEXT NOT NULL,
+  status TEXT NOT NULL,
+  opened_ts TEXT NOT NULL,
+  opened_ms INTEGER NOT NULL,
+  closed_ts TEXT NOT NULL,
+  tokens_original TEXT NOT NULL,
+  tokens_remaining TEXT NOT NULL,
+  cost_usd_original TEXT NOT NULL,
+  cost_usd_remaining TEXT NOT NULL,
+  entry_price TEXT NOT NULL,
+  entry_liquidity_usd TEXT NOT NULL,
+  last_price TEXT NOT NULL,
+  peak_price TEXT NOT NULL,
+  creator TEXT NOT NULL,
+  creator_pct_entry TEXT NOT NULL,
+  creator_pct_now TEXT NOT NULL,
+  creator_checked_ms INTEGER NOT NULL,
+  realized_pnl_usd TEXT NOT NULL,
+  last_reason TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS positions_one_open_mint
+  ON positions(mint) WHERE status = 'open';
+CREATE TABLE IF NOT EXISTS trades (
+  id INTEGER PRIMARY KEY,
+  position_id TEXT NOT NULL,
+  mint TEXT NOT NULL,
+  symbol TEXT NOT NULL,
+  side TEXT NOT NULL,
+  ts TEXT NOT NULL,
+  epoch_ms INTEGER NOT NULL,
+  size_usd TEXT NOT NULL,
+  fill_price TEXT NOT NULL,
+  token_amount TEXT NOT NULL,
+  fee_usd TEXT NOT NULL,
+  slippage_usd TEXT NOT NULL,
+  pnl_usd TEXT NOT NULL,
+  reason TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS evaluations (
+  id INTEGER PRIMARY KEY,
+  ts TEXT NOT NULL,
+  epoch_ms INTEGER NOT NULL,
+  mint TEXT NOT NULL,
+  symbol TEXT NOT NULL,
+  passed INTEGER NOT NULL,
+  reasons TEXT NOT NULL,
+  signal_weight TEXT NOT NULL,
+  price_usd TEXT NOT NULL,
+  volume_m5_usd TEXT NOT NULL,
+  lp_locked_pct TEXT NOT NULL,
+  top10_holder_pct TEXT NOT NULL,
+  sniper_bundle_pct TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS rate_limits (
+  id INTEGER PRIMARY KEY,
+  ts TEXT NOT NULL,
+  host TEXT NOT NULL,
+  status INTEGER NOT NULL,
+  limit_header TEXT NOT NULL,
+  remaining_header TEXT NOT NULL,
+  retry_after TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS notes (
+  id INTEGER PRIMARY KEY,
+  ts TEXT NOT NULL,
+  note TEXT NOT NULL
+);
+"""
+
+
+class Ledger:
+    """Append-only trades and evaluations, with one row per open or closed position."""
+
+    def __init__(self, path: Path) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self.path = path
+        self._db: sqlite3.Connection | None = sqlite3.connect(path)
+        self._db.row_factory = sqlite3.Row
+        self._db.executescript(_SCHEMA)
+        self._db.commit()
+
+    @classmethod
+    def read(cls, path: Path) -> Ledger:
+        """Open an existing blotter without writing. The schema must already exist."""
+        ledger = cls.__new__(cls)
+        ledger.path = path
+        uri = "file:" + quote(path.resolve().as_posix()) + "?mode=ro"
+        connection = sqlite3.connect(uri, uri=True)
+        connection.row_factory = sqlite3.Row
+        ledger._db = connection
+        return ledger
+
+    def close(self) -> None:
+        if self._db is not None:
+            self._db.close()
+            self._db = None
+
+    def next_position_id(self) -> str:
+        row = self._conn().execute("SELECT COUNT(*) AS n FROM positions").fetchone()
+        count = int(row["n"]) if row is not None else 0
+        return f"p{count + 1:06d}"
+
+    def save_position(self, pos: Position) -> None:
+        self._conn().execute(
+            """
+            INSERT INTO positions (
+              position_id, mint, symbol, status, opened_ts, opened_ms, closed_ts,
+              tokens_original, tokens_remaining, cost_usd_original, cost_usd_remaining,
+              entry_price, entry_liquidity_usd, last_price, peak_price, creator,
+              creator_pct_entry, creator_pct_now, creator_checked_ms, realized_pnl_usd,
+              last_reason
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            ON CONFLICT(position_id) DO UPDATE SET
+              status=excluded.status, closed_ts=excluded.closed_ts,
+              tokens_remaining=excluded.tokens_remaining,
+              cost_usd_remaining=excluded.cost_usd_remaining,
+              last_price=excluded.last_price, peak_price=excluded.peak_price,
+              creator_pct_now=excluded.creator_pct_now,
+              creator_checked_ms=excluded.creator_checked_ms,
+              realized_pnl_usd=excluded.realized_pnl_usd, last_reason=excluded.last_reason
+            """,
+            _position_row(pos),
+        )
+        self._conn().commit()
+
+    def add_trade(self, trade: Trade) -> None:
+        pnl = "" if trade.pnl_usd is None else _text(trade.pnl_usd)
+        self._conn().execute(
+            """
+            INSERT INTO trades (
+              position_id, mint, symbol, side, ts, epoch_ms, size_usd, fill_price,
+              token_amount, fee_usd, slippage_usd, pnl_usd, reason
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+            """,
+            (
+                trade.position_id,
+                trade.mint,
+                trade.symbol,
+                trade.side,
+                trade.ts,
+                trade.epoch_ms,
+                _text(trade.size_usd),
+                _text(trade.fill_price),
+                _text(trade.token_amount),
+                _text(trade.fee_usd),
+                _text(trade.slippage_usd),
+                pnl,
+                trade.reason,
+            ),
+        )
+        self._conn().commit()
+
+    def add_evaluation(
+        self,
+        *,
+        ts: str,
+        epoch_ms: int,
+        facts: TokenFacts,
+        passed: bool,
+        reasons: tuple[str, ...],
+        weight: Decimal | None,
+    ) -> None:
+        self._conn().execute(
+            """
+            INSERT INTO evaluations (
+              ts, epoch_ms, mint, symbol, passed, reasons, signal_weight, price_usd,
+              volume_m5_usd, lp_locked_pct, top10_holder_pct, sniper_bundle_pct
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+            """,
+            (
+                ts,
+                epoch_ms,
+                facts.mint,
+                facts.symbol,
+                1 if passed else 0,
+                ";".join(reasons),
+                "" if weight is None else _text(weight),
+                _opt(facts.price_usd),
+                _opt(facts.volume_m5_usd),
+                _opt(facts.lp_locked_pct),
+                _opt(facts.top10_holder_pct),
+                _opt(facts.sniper_bundle_pct),
+            ),
+        )
+        self._conn().commit()
+
+    def add_rate(
+        self,
+        ts: str,
+        *,
+        host: str,
+        status: int,
+        limit_header: str,
+        remaining: str,
+        retry_after: str,
+    ) -> None:
+        self._conn().execute(
+            """
+            INSERT INTO rate_limits (ts, host, status, limit_header, remaining_header, retry_after)
+            VALUES (?,?,?,?,?,?)
+            """,
+            (ts, host, status, limit_header[:40], remaining[:40], retry_after[:40]),
+        )
+        self._conn().commit()
+
+    def add_note(self, ts: str, note: str) -> None:
+        self._conn().execute(
+            "INSERT INTO notes (ts, note) VALUES (?, ?)",
+            (ts, note[:200]),
+        )
+        self._conn().commit()
+
+    def open_positions(self) -> list[Position]:
+        rows = self._conn().execute(
+            "SELECT * FROM positions WHERE status = 'open' ORDER BY opened_ms"
+        )
+        return [_position(row) for row in rows]
+
+    def closed_positions(self) -> list[Position]:
+        rows = self._conn().execute(
+            "SELECT * FROM positions WHERE status = 'closed' ORDER BY closed_ts, opened_ms"
+        )
+        return [_position(row) for row in rows]
+
+    def last_eval_ms(self, mint: str) -> int | None:
+        row = (
+            self._conn()
+            .execute(
+                "SELECT MAX(epoch_ms) AS ms FROM evaluations WHERE mint = ?",
+                (mint,),
+            )
+            .fetchone()
+        )
+        if row is None or row["ms"] is None:
+            return None
+        return int(row["ms"])
+
+    def realized_on(self, day: str) -> Decimal:
+        """Sum sell pnl whose timestamp starts with the UTC day."""
+        rows = self._conn().execute(
+            """
+            SELECT pnl_usd FROM trades
+            WHERE side = 'sell' AND ts LIKE ? AND pnl_usd != ''
+            """,
+            (f"{day}%",),
+        )
+        total = Decimal(0)
+        for row in rows:
+            total += Decimal(str(row["pnl_usd"]))
+        return total
+
+    def rejection_counts(self) -> list[tuple[str, int]]:
+        rows = self._conn().execute("SELECT reasons FROM evaluations WHERE passed = 0")
+        counts: dict[str, int] = {}
+        for row in rows:
+            for part in str(row["reasons"]).split(";"):
+                if part and part != "passed":
+                    counts[part] = counts.get(part, 0) + 1
+        ranked = sorted(counts.items(), key=lambda item: (-item[1], item[0]))
+        return ranked
+
+    def rate_summary(self) -> list[tuple[str, int, int, str]]:
+        """Host, status, count, and the lowest remaining header seen."""
+        rows = self._conn().execute(
+            """
+            SELECT host, status, COUNT(*) AS n, MIN(remaining_header) AS remaining
+            FROM rate_limits GROUP BY host, status ORDER BY host, status
+            """
+        )
+        return [
+            (str(row["host"]), int(row["status"]), int(row["n"]), str(row["remaining"]))
+            for row in rows
+        ]
+
+    def _conn(self) -> sqlite3.Connection:
+        if self._db is None:
+            raise RuntimeError("ledger is closed")
+        return self._db
+
+
+def _text(value: Decimal) -> str:
+    return format(value, "f")
+
+
+def _opt(value: Decimal | None) -> str:
+    return "" if value is None else _text(value)
+
+
+def _dec(value: object) -> Decimal:
+    return Decimal(str(value))
+
+
+def _position_row(pos: Position) -> tuple[object, ...]:
+    return (
+        pos.position_id,
+        pos.mint,
+        pos.symbol,
+        pos.status,
+        pos.opened_ts,
+        pos.opened_ms,
+        pos.closed_ts,
+        _text(pos.tokens_original),
+        _text(pos.tokens_remaining),
+        _text(pos.cost_usd_original),
+        _text(pos.cost_usd_remaining),
+        _text(pos.entry_price),
+        _text(pos.entry_liquidity_usd),
+        _text(pos.last_price),
+        _text(pos.peak_price),
+        pos.creator,
+        _text(pos.creator_pct_entry),
+        _text(pos.creator_pct_now),
+        pos.creator_checked_ms,
+        _text(pos.realized_pnl_usd),
+        pos.last_reason,
+    )
+
+
+def _position(row: sqlite3.Row) -> Position:
+    return Position(
+        position_id=str(row["position_id"]),
+        mint=str(row["mint"]),
+        symbol=str(row["symbol"]),
+        status=str(row["status"]),
+        opened_ts=str(row["opened_ts"]),
+        opened_ms=int(row["opened_ms"]),
+        closed_ts=str(row["closed_ts"]),
+        tokens_original=_dec(row["tokens_original"]),
+        tokens_remaining=_dec(row["tokens_remaining"]),
+        cost_usd_original=_dec(row["cost_usd_original"]),
+        cost_usd_remaining=_dec(row["cost_usd_remaining"]),
+        entry_price=_dec(row["entry_price"]),
+        entry_liquidity_usd=_dec(row["entry_liquidity_usd"]),
+        last_price=_dec(row["last_price"]),
+        peak_price=_dec(row["peak_price"]),
+        creator=str(row["creator"]),
+        creator_pct_entry=_dec(row["creator_pct_entry"]),
+        creator_pct_now=_dec(row["creator_pct_now"]),
+        creator_checked_ms=int(row["creator_checked_ms"]),
+        realized_pnl_usd=_dec(row["realized_pnl_usd"]),
+        last_reason=str(row["last_reason"]),
+    )

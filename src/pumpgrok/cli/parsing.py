@@ -221,6 +221,38 @@ def _add_onboarding(verbs: _VerbsAction, mode_option: _Parser) -> None:
     )
 
 
+def _minutes(text: str) -> int:
+    try:
+        value = int(text)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("minutes must be an integer") from exc
+    if value < 0:
+        raise argparse.ArgumentTypeError("minutes must be >= 0")
+    return value
+
+
+def _add_paper(verbs: _VerbsAction, mode_option: _Parser) -> None:
+    paper = verbs.add_parser("paper", parents=[mode_option], help="paper trade verbs")
+    paper_cmd = paper.add_subparsers(dest="cmd", required=True, metavar="PAPER")
+    paper_buy = paper_cmd.add_parser("buy", help="paper buy against the paper engine")
+    _add_paper_trade_flags(paper_buy)
+    paper_sell = paper_cmd.add_parser("sell", help="paper sell against the paper engine")
+    _add_paper_trade_flags(paper_sell)
+    session = paper_cmd.add_parser("session", help="run the unattended code-gated paper funnel")
+    session.add_argument(
+        "--minutes",
+        type=_minutes,
+        default=0,
+        help="stop after N minutes; 0 runs until the process is stopped",
+    )
+    session.add_argument("--config", default=None, help="paper funnel threshold file")
+    report = paper_cmd.add_parser("report", help="print paper funnel pnl, win rate, and drawdown")
+    report.add_argument("--config", default=None, help="paper funnel threshold file")
+    report.add_argument(
+        "--day", default=None, help="limit headline stats to this UTC day YYYY-MM-DD"
+    )
+
+
 def _add_tail(verbs: _VerbsAction, mode_option: _Parser) -> None:
     killswitch = verbs.add_parser("killswitch", parents=[mode_option], help="killswitch verbs")
     killswitch_cmd = killswitch.add_subparsers(dest="cmd", required=True, metavar="KILLSWITCH")
@@ -243,12 +275,7 @@ def _add_tail(verbs: _VerbsAction, mode_option: _Parser) -> None:
         "--strategy", default=None, help="clear only the kill of this strategy id"
     )
     killswitch_cmd.add_parser("status", help="report killswitch state")
-    paper = verbs.add_parser("paper", parents=[mode_option], help="paper trade verbs")
-    paper_cmd = paper.add_subparsers(dest="cmd", required=True, metavar="PAPER")
-    paper_buy = paper_cmd.add_parser("buy", help="paper buy against the paper engine")
-    _add_paper_trade_flags(paper_buy)
-    paper_sell = paper_cmd.add_parser("sell", help="paper sell against the paper engine")
-    _add_paper_trade_flags(paper_sell)
+    _add_paper(verbs, mode_option)
     live = verbs.add_parser("live", parents=[mode_option], help="live verbs")
     live_cmd = live.add_subparsers(dest="cmd", required=True, metavar="LIVE")
     live_serve = live_cmd.add_parser("serve", help="serve the live-data paper root")
