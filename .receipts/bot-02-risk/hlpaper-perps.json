@@ -1,0 +1,40 @@
+{
+  "task_id": "hlpaper-perps",
+  "receipt_task_id": "hlpaper-perps",
+  "bot": "bot-02-risk",
+  "branch": "cursor/hlpaper-perps-42c8",
+  "approved_by": "pending-human-review",
+  "status": "Not approved. Pending human review.",
+  "purpose": "Add a separate paper-only Hyperliquid perps bot under hlpaper/, with no pumpgrok imports and no order path.",
+  "rollback_plan": "Revert the merge commit. The change adds hlpaper/ and one ownership rule. It does not alter the desk runtime. Paper sqlite under hlpaper/var is gitignored.",
+  "commands": [
+    {
+      "cmd": "/tmp/hlvenv/bin/ruff check hlpaper",
+      "exit_code": 0,
+      "id": "ruff",
+      "log": "All checks passed (root ruff config)."
+    },
+    {
+      "cmd": "cd hlpaper && /tmp/hlvenv/bin/pytest -q",
+      "exit_code": 0,
+      "id": "pytest",
+      "log": "35 passed, including the no-live guard and --mode live exit 3."
+    }
+  ],
+  "claims": [
+    {
+      "claim": "ruff check on hlpaper exited 0 under the repository ruff configuration.",
+      "evidence_command_index": 0
+    },
+    {
+      "claim": "The hlpaper pytest suite exited 0, including the guard that rejects --mode live and scans the package for the exchange endpoint and signing libraries.",
+      "evidence_command_index": 1
+    }
+  ],
+  "unverified": [
+    "The 16-minute public-API process exit code was not retained after the tmux session ended. The log shows 16 cycles from 2026-12-05T15:57:56Z through 16:12:56Z, four paper opens, funding rows at 16:00, and no ERROR lines.",
+    "The systemd --user unit was not installed or started on the hypermike host.",
+    "The whale forward-return study has zero samples because the configured horizon is 4 hours.",
+    "Hyperliquid fee and margin pages were read on 2026-12-05. A later change to those pages would not be visible until someone re-reads them."
+  ]
+}

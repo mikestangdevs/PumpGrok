@@ -1,0 +1,372 @@
+"""SQLite ledger. Every table carries config_version."""
+
+from __future__ import annotations
+
+import sqlite3
+from pathlib import Path
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS meta (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL,
+  config_version TEXT NOT NULL,
+  config_hash TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS decisions (
+  id INTEGER PRIMARY KEY,
+  ts TEXT NOT NULL,
+  ts_ms INTEGER NOT NULL,
+  config_version TEXT NOT NULL,
+  config_hash TEXT NOT NULL,
+  coin TEXT NOT NULL,
+  trend TEXT NOT NULL,
+  entry_bias TEXT NOT NULL,
+  quiet INTEGER NOT NULL,
+  crowded TEXT NOT NULL,
+  extended TEXT NOT NULL,
+  liq_freeze INTEGER NOT NULL,
+  funding TEXT NOT NULL,
+  open_interest TEXT NOT NULL,
+  mark TEXT NOT NULL,
+  atr TEXT NOT NULL,
+  range_pos TEXT NOT NULL,
+  reasons TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS variant_actions (
+  id INTEGER PRIMARY KEY,
+  ts TEXT NOT NULL,
+  ts_ms INTEGER NOT NULL,
+  config_version TEXT NOT NULL,
+  config_hash TEXT NOT NULL,
+  variant INTEGER NOT NULL,
+  coin TEXT NOT NULL,
+  action TEXT NOT NULL,
+  reason TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS trades (
+  id INTEGER PRIMARY KEY,
+  ts TEXT NOT NULL,
+  ts_ms INTEGER NOT NULL,
+  config_version TEXT NOT NULL,
+  config_hash TEXT NOT NULL,
+  variant INTEGER NOT NULL,
+  coin TEXT NOT NULL,
+  side TEXT NOT NULL,
+  action TEXT NOT NULL,
+  qty TEXT NOT NULL,
+  price TEXT NOT NULL,
+  fee TEXT NOT NULL,
+  notional TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  realized_pnl TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS positions (
+  id INTEGER PRIMARY KEY,
+  variant INTEGER NOT NULL,
+  coin TEXT NOT NULL,
+  side TEXT NOT NULL,
+  qty TEXT NOT NULL,
+  entry_px TEXT NOT NULL,
+  stop_px TEXT NOT NULL,
+  liq_px TEXT NOT NULL,
+  leverage INTEGER NOT NULL,
+  isolated_margin TEXT NOT NULL,
+  initial_margin TEXT NOT NULL,
+  fees TEXT NOT NULL,
+  funding TEXT NOT NULL,
+  opened_ts TEXT NOT NULL,
+  opened_ms INTEGER NOT NULL,
+  closed_ts TEXT NOT NULL,
+  status TEXT NOT NULL,
+  close_reason TEXT NOT NULL,
+  realized_pnl TEXT NOT NULL,
+  last_funding_hour INTEGER NOT NULL,
+  config_version TEXT NOT NULL,
+  config_hash TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS funding_payments (
+  id INTEGER PRIMARY KEY,
+  ts TEXT NOT NULL,
+  ts_ms INTEGER NOT NULL,
+  config_version TEXT NOT NULL,
+  config_hash TEXT NOT NULL,
+  variant INTEGER NOT NULL,
+  coin TEXT NOT NULL,
+  rate TEXT NOT NULL,
+  payment TEXT NOT NULL,
+  position_id INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS equity_snapshots (
+  id INTEGER PRIMARY KEY,
+  ts TEXT NOT NULL,
+  ts_ms INTEGER NOT NULL,
+  config_version TEXT NOT NULL,
+  config_hash TEXT NOT NULL,
+  variant INTEGER NOT NULL,
+  equity TEXT NOT NULL,
+  cash TEXT NOT NULL,
+  realized TEXT NOT NULL,
+  unrealized TEXT NOT NULL,
+  halt_reason TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS variant_state (
+  variant INTEGER PRIMARY KEY,
+  cash TEXT NOT NULL,
+  realized TEXT NOT NULL,
+  day_key TEXT NOT NULL,
+  day_start_equity TEXT NOT NULL,
+  halt_reason TEXT NOT NULL,
+  config_version TEXT NOT NULL,
+  config_hash TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS whale_snapshots (
+  id INTEGER PRIMARY KEY,
+  ts TEXT NOT NULL,
+  ts_ms INTEGER NOT NULL,
+  config_version TEXT NOT NULL,
+  config_hash TEXT NOT NULL,
+  coin TEXT NOT NULL,
+  net_notional TEXT NOT NULL,
+  net_change TEXT NOT NULL,
+  cluster_px TEXT NOT NULL,
+  cluster_notional TEXT NOT NULL,
+  n_accounts INTEGER NOT NULL,
+  mark TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS price_ticks (
+  id INTEGER PRIMARY KEY,
+  ts TEXT NOT NULL,
+  ts_ms INTEGER NOT NULL,
+  config_version TEXT NOT NULL,
+  config_hash TEXT NOT NULL,
+  coin TEXT NOT NULL,
+  mark TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS marks (
+  coin TEXT PRIMARY KEY,
+  mark TEXT NOT NULL,
+  ts TEXT NOT NULL,
+  ts_ms INTEGER NOT NULL,
+  config_version TEXT NOT NULL,
+  config_hash TEXT NOT NULL
+);
+"""
+
+
+class Ledger:
+    def __init__(self, path: Path, version: str, config_hash: str) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self.path = path
+        self.version = version
+        self.config_hash = config_hash
+        self.conn = sqlite3.connect(path)
+        self.conn.row_factory = sqlite3.Row
+        self.conn.execute("PRAGMA journal_mode=WAL")
+        self.conn.execute("PRAGMA busy_timeout=5000")
+        self.conn.executescript(SCHEMA)
+        self.conn.commit()
+
+    def close(self) -> None:
+        self.conn.close()
+
+    def commit(self) -> None:
+        self.conn.commit()
+
+    def _stamp(self) -> tuple[str, str]:
+        return self.version, self.config_hash
+
+    def meta_get(self, key: str) -> str | None:
+        row = self.conn.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
+        if row is None:
+            return None
+        return str(row["value"])
+
+    def meta_set(self, key: str, value: str) -> None:
+        version, config_hash = self._stamp()
+        self.conn.execute(
+            """
+            INSERT INTO meta (key, value, config_version, config_hash)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(key) DO UPDATE SET
+              value = excluded.value,
+              config_version = excluded.config_version,
+              config_hash = excluded.config_hash
+            """,
+            (key, value, version, config_hash),
+        )
+
+    def insert_decision(self, values: tuple[object, ...]) -> None:
+        self.conn.execute(
+            """
+            INSERT INTO decisions (
+              ts, ts_ms, config_version, config_hash, coin, trend, entry_bias,
+              quiet, crowded, extended, liq_freeze, funding, open_interest,
+              mark, atr, range_pos, reasons
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            values,
+        )
+
+    def insert_action(self, values: tuple[object, ...]) -> None:
+        self.conn.execute(
+            """
+            INSERT INTO variant_actions (
+              ts, ts_ms, config_version, config_hash, variant, coin, action, reason
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            values,
+        )
+
+    def insert_trade(self, values: tuple[object, ...]) -> None:
+        self.conn.execute(
+            """
+            INSERT INTO trades (
+              ts, ts_ms, config_version, config_hash, variant, coin, side, action,
+              qty, price, fee, notional, reason, realized_pnl
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            values,
+        )
+
+    def insert_position(self, values: tuple[object, ...]) -> int:
+        cur = self.conn.execute(
+            """
+            INSERT INTO positions (
+              variant, coin, side, qty, entry_px, stop_px, liq_px, leverage,
+              isolated_margin, initial_margin, fees, funding, opened_ts, opened_ms,
+              closed_ts, status, close_reason, realized_pnl, last_funding_hour,
+              config_version, config_hash
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            values,
+        )
+        return int(cur.lastrowid)
+
+    def update_position_risk(
+        self,
+        row_id: int,
+        isolated: str,
+        funding: str,
+        liq: str,
+        hour: int,
+    ) -> None:
+        self.conn.execute(
+            """
+            UPDATE positions
+            SET isolated_margin = ?, funding = ?, liq_px = ?, last_funding_hour = ?
+            WHERE id = ?
+            """,
+            (isolated, funding, liq, hour, row_id),
+        )
+
+    def close_position_row(
+        self,
+        row_id: int,
+        ts: str,
+        reason: str,
+        realized: str,
+        isolated: str,
+        funding: str,
+        liq: str,
+    ) -> None:
+        self.conn.execute(
+            """
+            UPDATE positions
+            SET status = 'closed', closed_ts = ?, close_reason = ?, realized_pnl = ?,
+                isolated_margin = ?, funding = ?, liq_px = ?
+            WHERE id = ?
+            """,
+            (ts, reason, realized, isolated, funding, liq, row_id),
+        )
+
+    def insert_funding(self, values: tuple[object, ...]) -> None:
+        self.conn.execute(
+            """
+            INSERT INTO funding_payments (
+              ts, ts_ms, config_version, config_hash, variant, coin, rate, payment, position_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            values,
+        )
+
+    def insert_equity(self, values: tuple[object, ...]) -> None:
+        self.conn.execute(
+            """
+            INSERT INTO equity_snapshots (
+              ts, ts_ms, config_version, config_hash, variant, equity, cash,
+              realized, unrealized, halt_reason
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            values,
+        )
+
+    def save_variant(self, values: tuple[object, ...]) -> None:
+        self.conn.execute(
+            """
+            INSERT INTO variant_state (
+              variant, cash, realized, day_key, day_start_equity, halt_reason,
+              config_version, config_hash
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(variant) DO UPDATE SET
+              cash = excluded.cash,
+              realized = excluded.realized,
+              day_key = excluded.day_key,
+              day_start_equity = excluded.day_start_equity,
+              halt_reason = excluded.halt_reason,
+              config_version = excluded.config_version,
+              config_hash = excluded.config_hash
+            """,
+            values,
+        )
+
+    def insert_whale(self, values: tuple[object, ...]) -> None:
+        self.conn.execute(
+            """
+            INSERT INTO whale_snapshots (
+              ts, ts_ms, config_version, config_hash, coin, net_notional, net_change,
+              cluster_px, cluster_notional, n_accounts, mark
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            values,
+        )
+
+    def insert_tick(self, values: tuple[object, ...]) -> None:
+        self.conn.execute(
+            """
+            INSERT INTO price_ticks (
+              ts, ts_ms, config_version, config_hash, coin, mark
+            ) VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            values,
+        )
+
+    def upsert_mark(self, coin: str, mark: str, ts: str, ts_ms: int) -> None:
+        version, config_hash = self._stamp()
+        self.conn.execute(
+            """
+            INSERT INTO marks (coin, mark, ts, ts_ms, config_version, config_hash)
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(coin) DO UPDATE SET
+              mark = excluded.mark,
+              ts = excluded.ts,
+              ts_ms = excluded.ts_ms,
+              config_version = excluded.config_version,
+              config_hash = excluded.config_hash
+            """,
+            (coin, mark, ts, ts_ms, version, config_hash),
+        )
+
+    def query(self, sql: str, args: tuple[object, ...] = ()) -> list[sqlite3.Row]:
+        return list(self.conn.execute(sql, args))
+
+    def variant_row(self, leverage: int) -> sqlite3.Row | None:
+        return self.conn.execute(
+            "SELECT * FROM variant_state WHERE variant = ?",
+            (leverage,),
+        ).fetchone()
+
+    def open_position_rows(self, leverage: int) -> list[sqlite3.Row]:
+        return self.query(
+            "SELECT * FROM positions WHERE variant = ? AND status = 'open'",
+            (leverage,),
+        )

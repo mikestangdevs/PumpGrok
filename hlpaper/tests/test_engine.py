@@ -1,0 +1,146 @@
+"""One paper cycle against a fake public source."""
+
+from __future__ import annotations
+
+from decimal import Decimal
+from pathlib import Path
+
+from hlpaper.engine import boot, run_cycle
+from hlpaper.ledger import SCHEMA, Ledger
+from tests.support import NOW, FakeSource, book_payload, candle_rows, meta_payload, settings
+
+
+def _cfg():
+    return settings(
+        universe=("BTC",),
+        freeze_enabled=False,
+        whales_enabled=False,
+        range_block_fraction=Decimal(0),
+        quiet_volume_ratio=Decimal(0),
+    )
+
+
+def _app(tmp_path: Path, source: FakeSource | None = None):
+    cfg = _cfg()
+    ledger = Ledger(tmp_path / "book.sqlite", cfg.config_version, cfg.config_hash)
+    app = boot(cfg, source or FakeSource(), ledger, tmp_path / "KILL")
+    return app
+
+
+def test_schema_stamps_config_version() -> None:
+    for statement in SCHEMA.split(";"):
+        if "CREATE TABLE" in statement:
+            assert "config_version" in statement
+
+
+def test_cycle_opens_at_the_book_not_the_mark(tmp_path: Path) -> None:
+    source = FakeSource()
+    app = _app(tmp_path, source)
+    run_cycle(app, NOW)
+    opens = app.ledger.query("SELECT * FROM trades WHERE action = 'open'")
+    assert len(opens) == 3
+    for row in opens:
+        assert row["price"] == "100.5"
+        assert row["config_version"] == app.cfg.config_version
+        assert row["price"] != "100"
+    assert {row["variant"] for row in opens} == {3, 5, 10}
+    decisions = app.ledger.query("SELECT entry_bias, reasons FROM decisions")
+    assert decisions[0]["entry_bias"] == "long"
+
+
+def test_low_max_leverage_skips_that_variant(tmp_path: Path) -> None:
+    source = FakeSource()
+    source.meta = meta_payload(max_leverage=3, mark="100")
+    cfg = settings(
+        universe=("BTC",),
+        leverages=(3, 10),
+        freeze_enabled=False,
+        whales_enabled=False,
+        range_block_fraction=Decimal(0),
+        quiet_volume_ratio=Decimal(0),
+    )
+    ledger = Ledger(tmp_path / "book.sqlite", cfg.config_version, cfg.config_hash)
+    app = boot(cfg, source, ledger, tmp_path / "KILL")
+    run_cycle(app, NOW)
+    actions = {
+        (row["variant"], row["action"], row["reason"])
+        for row in app.ledger.query("SELECT variant, action, reason FROM variant_actions")
+    }
+    assert (3, "open", "entry") in actions
+    assert (10, "skip", "leverage_above_asset_max") in actions
+
+
+def test_liquidation_wave_blocks_entries(tmp_path: Path) -> None:
+    source = FakeSource()
+    source.okx = {
+        "data": [
+            {"details": [{"bkPx": "100", "sz": "1000000", "ts": str(int(NOW.timestamp() * 1000))}]}
+        ]
+    }
+    cfg = settings(
+        universe=("BTC",),
+        whales_enabled=False,
+        range_block_fraction=Decimal(0),
+        quiet_volume_ratio=Decimal(0),
+    )
+    ledger = Ledger(tmp_path / "book.sqlite", cfg.config_version, cfg.config_hash)
+    app = boot(cfg, source, ledger, tmp_path / "KILL")
+    run_cycle(app, NOW)
+    reasons = [row["reason"] for row in app.ledger.query("SELECT reason FROM variant_actions")]
+    assert reasons
+    assert all("liq_freeze" in reason for reason in reasons)
+    assert app.ledger.query("SELECT * FROM trades") == []
+
+
+def test_kill_file_flattens_on_the_next_cycle(tmp_path: Path) -> None:
+    source = FakeSource()
+    source.meta = meta_payload(mark="100.5")
+    source.book = book_payload(bid="100.5", ask="100.5")
+    app = _app(tmp_path, source)
+    run_cycle(app, NOW)
+    assert app.books[3].positions
+    app.kill_path.write_text("stop", encoding="utf-8")
+    run_cycle(app, NOW)
+    assert app.books[3].positions == {}
+    closes = app.ledger.query("SELECT reason FROM trades WHERE action = 'close'")
+    assert closes
+    assert all(str(row["reason"]).startswith("kill") for row in closes)
+
+
+def test_restart_reloads_the_open_position(tmp_path: Path) -> None:
+    app = _app(tmp_path)
+    run_cycle(app, NOW)
+    app.ledger.close()
+    cfg = _cfg()
+    ledger = Ledger(tmp_path / "book.sqlite", cfg.config_version, cfg.config_hash)
+    restored = boot(cfg, FakeSource(), ledger, tmp_path / "KILL")
+    assert "BTC" in restored.books[3].positions
+    assert restored.books[3].positions["BTC"].entry == Decimal("100.5")
+
+
+def test_wide_stop_fails_the_two_times_rule(tmp_path: Path) -> None:
+    source = FakeSource()
+    wide = candle_rows()
+    for row in wide:
+        px = Decimal(row["c"])
+        row["h"] = format(px * Decimal("1.2"), "f")
+        row["l"] = format(px * Decimal("0.8"), "f")
+    source.candles = wide
+    app = _app(tmp_path, source)
+    run_cycle(app, NOW)
+    reasons = {row["reason"] for row in app.ledger.query("SELECT reason FROM variant_actions")}
+    assert "liq_distance" in reasons
+    assert app.ledger.query("SELECT * FROM trades") == []
+
+
+def test_hash_drift_warns(tmp_path: Path, caplog) -> None:
+    import logging
+
+    from hlpaper.engine import note_config_hash
+
+    cfg = _cfg()
+    ledger = Ledger(tmp_path / "book.sqlite", cfg.config_version, cfg.config_hash)
+    note_config_hash(ledger, cfg.config_version, "abc")
+    with caplog.at_level(logging.WARNING):
+        note_config_hash(ledger, cfg.config_version, "def")
+    assert "bump config_version" in caplog.text
