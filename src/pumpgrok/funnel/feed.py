@@ -5,9 +5,10 @@ from __future__ import annotations
 from urllib.parse import urlsplit
 
 from pumpgrok.funnel.config import FunnelConfig
-from pumpgrok.funnel.http_json import MintQueues, PublicJson
+from pumpgrok.funnel.http_json import PublicJson
 from pumpgrok.funnel.ledger import Ledger
 from pumpgrok.funnel.market_parse import build_facts, mark_from
+from pumpgrok.funnel.migrations import MigrationBook, eval_offsets
 from pumpgrok.funnel.models import Mark, TokenFacts
 from pumpgrok.funnel.portal_stream import PortalStream
 from pumpgrok.replay.clock import Clock
@@ -22,10 +23,9 @@ class LiveFeed:
         self._cfg = cfg
         self._clock = clock
         self._ledger = ledger
-        self._queues = MintQueues()
+        self._book = MigrationBook()
         self._http = PublicJson(clock, cfg.request_timeout_seconds, _intervals(cfg), self._rate)
-        self._portal = PortalStream(cfg.pumpportal_ws, clock, self._queues)
-        self._last_scout_ms = -(cfg.scout_interval_seconds * 1000)
+        self._portal = PortalStream(cfg.pumpportal_ws, clock, self._book)
 
     async def start(self) -> None:
         self._portal.start()
@@ -39,18 +39,28 @@ class LiveFeed:
 
     async def poll_mints(self) -> list[str]:
         now_ms = int(self._clock.now() * 1000)
-        if now_ms - self._last_scout_ms < self._cfg.scout_interval_seconds * 1000:
-            return []
-        self._last_scout_ms = now_ms
-        await self._discover()
-        return self._queues.take(self._cfg.scout_max_mints)
+        offsets = eval_offsets(self._cfg.min_age_seconds, self._cfg.eval_followup_seconds)
+        return self._book.due(now_ms, offsets, self._cfg.max_evaluations_per_poll)
+
+    def ack_migration(self, mint: str) -> None:
+        self._book.ack(mint)
+
+    def migration_ms(self, mint: str) -> int | None:
+        return self._book.seen_ms(mint)
 
     async def load(self, mint: str) -> TokenFacts | None:
         rug = await self._http.get_json(_mint_url(self._cfg.rugcheck_report, mint))
         dex = await self._http.get_json(_mint_url(self._cfg.dexscreener_token, mint))
         if rug is None and dex is None:
             return None
-        return build_facts(mint, rug, dex)
+        return build_facts(
+            mint,
+            rug,
+            dex,
+            dust_usd=self._cfg.lp_dust_usd,
+            dust_share=self._cfg.lp_dust_share,
+            cover_share=self._cfg.lp_cover_share,
+        )
 
     async def mark(self, mint: str, *, want_creator: bool) -> Mark | None:
         dex = await self._http.get_json(_mint_url(self._cfg.dexscreener_token, mint))
@@ -59,15 +69,14 @@ class LiveFeed:
             rug = await self._http.get_json(_mint_url(self._cfg.rugcheck_report, mint))
         if dex is None and rug is None:
             return None
-        return mark_from(dex, rug, mint)
-
-    async def _discover(self) -> None:
-        fresh = await self._http.get_json(self._cfg.rugcheck_new_tokens)
-        self._queues.add_fresh(_rug_mints(fresh))
-        listed = await self._http.get_json(self._cfg.dexscreener_profiles)
-        boosted = await self._http.get_json(self._cfg.dexscreener_boosts)
-        self._queues.add_listed(_dex_mints(listed))
-        self._queues.add_listed(_dex_mints(boosted))
+        return mark_from(
+            dex,
+            rug,
+            mint,
+            dust_usd=self._cfg.lp_dust_usd,
+            dust_share=self._cfg.lp_dust_share,
+            cover_share=self._cfg.lp_cover_share,
+        )
 
     def _rate(self, host: str, status: int, limit: str, remaining: str, retry: str) -> None:
         self._ledger.add_rate(
@@ -88,28 +97,3 @@ def _intervals(cfg: FunnelConfig) -> dict[str, float]:
 
 def _mint_url(template: str, mint: str) -> str:
     return template.replace("{mint}", mint)
-
-
-def _rug_mints(payload: object) -> list[str]:
-    if not isinstance(payload, list):
-        return []
-    found: list[str] = []
-    for item in payload:
-        if isinstance(item, dict):
-            mint = item.get("mint")
-            if isinstance(mint, str):
-                found.append(mint)
-    return found
-
-
-def _dex_mints(payload: object) -> list[str]:
-    if not isinstance(payload, list):
-        return []
-    found: list[str] = []
-    for item in payload:
-        if not isinstance(item, dict) or item.get("chainId") != "solana":
-            continue
-        mint = item.get("tokenAddress")
-        if isinstance(mint, str):
-            found.append(mint)
-    return found

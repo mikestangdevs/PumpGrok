@@ -28,7 +28,7 @@ class TokenFacts:
     lp_locked_pct: Decimal | None
     lp_kind: str
     top10_holder_pct: Decimal | None
-    sniper_bundle_pct: Decimal | None
+    insider_network_pct: Decimal | None
     volume_m5_usd: Decimal | None
     volume_h1_usd: Decimal | None
     liquidity_usd: Decimal | None
@@ -46,6 +46,7 @@ class TokenFacts:
     pair_created_ms: int | None = None
     honeypot_flagged: bool | None = None
     largest_holder_pct: Decimal | None = None
+    quote_reserve_sol: Decimal | None = None
     smart_wallets_inside: int | None = None
     smart_wallets_selling: int | None = None
 
@@ -100,6 +101,7 @@ class Position:
     stages_done: int = 1
     entry_top_holder_pct: Decimal = Decimal(0)
     entry_lp_locked_pct: Decimal = Decimal(0)
+    config_version: str = ""
 
 
 @dataclass(frozen=True)

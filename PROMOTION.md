@@ -6,7 +6,7 @@ Paper is the only mode this fork runs. Live trading stays off until the bar belo
 
 All of these have to be true on `var/paper_funnel.sqlite`, read with `pumpgrok paper report`:
 
-- The paper session has run for at least 14 days.
+- The paper session has run for at least 14 days. The clock starts at the first ledger row stamped with the current `config_version` in `src/pumpgrok/config/paper_funnel.toml`. Rows from an older version stay in the file and are not counted.
 - At least 100 positions have closed.
 - Expectancy per closed position is positive after the configured fees and slippage.
 - Realized max drawdown is under 15 percent of the configured paper equity (`paper_equity_usd` in `src/pumpgrok/config/paper_funnel.toml`, default 1000 USD, so the dollar cap is 150 USD).
@@ -34,9 +34,9 @@ itsbramo's seven roles map onto the existing seats. No eleventh seat was added.
 
 | Swarm role | Desk seat | Rule in the funnel |
 |---|---|---|
-| SCOUT | bot-01-scout | every 5 minutes, at most 10 mints, skip under 10 minutes old or under 20000 USD liquidity |
-| GUARD | bot-02-risk | mint and freeze revoked, every AMM pool locked, honeypot is 20 hourly buys and zero sells |
-| BUNDLE | bot-03-whale facts, bot-02-risk veto | insiders plus bundles at most 20 percent, dev at most 5 percent, top 10 at most 30 percent |
+| SCOUT | bot-01-scout | PumpPortal migrate events, first look at min age, then about 20 and 40 minutes |
+| GUARD | bot-02-risk | mint and freeze revoked, material pools locked, honeypot is 20 hourly buys and zero sells |
+| BUNDLE | bot-03-whale facts, bot-02-risk veto | insider networks at most 20 percent, dev at most 5 percent, top 10 at most 30 percent |
 | WHALE | bot-03-whale | listed wallets, off as a hard gate until addresses are set |
 | HEAT | bot-08-signal | 5-minute volume at least 3x the hourly pace, sells over buys fails, last-hour runup over 300 percent fails |
 | BRAIN | bot-00-chief | optional judge, off by default, does not size |
@@ -44,7 +44,7 @@ itsbramo's seven roles map onto the existing seats. No eleventh seat was added.
 
 SHILL, SNIPER, and JOURNAL remain desk seats the swarm notes do not name. SNIPER is the paper fill. JOURNAL is the blotter.
 
-The ticket stays 25 USD in one fill. The 40/40/20 split is the exit ladder, not a set of entry tranches. An open position also aborts on any creator sale, a creator still holding 25 percent, a top holder selling 5 percent of supply, 5-minute sells over 3x buys, liquidity down 30 percent, or an LP unlock. Missing entry fields fail closed.
+The ticket stays 25 USD in one fill. The 40/40/20 split is the exit ladder, not a set of entry tranches. Liquidity for a new entry is about 8000 USD two-sided plus a 70 SOL quote reserve. An open position also aborts on any creator sale, a creator still holding 25 percent, a top holder selling 5 percent of supply, 5-minute sells over 3x buys, liquidity down 30 percent, or an LP unlock. Missing entry fields fail closed.
 
 The upstream engine's useful stages that this funnel did not already have are creator memory (a logged creator and mint, with the later paper price) and an adversarial check that stays optional. The judge is that check. It does not call a model in this tree. Monitor filters from that README (five buyers, curve under 40 percent, age over 2 minutes) are not the scout rules above.
 

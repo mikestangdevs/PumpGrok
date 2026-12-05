@@ -22,8 +22,8 @@ _QUEUE_CAP = 400
 
 
 def valid_pump_mint(mint: str) -> bool:
-    """pump.fun mints end in the suffix pump and are base58."""
-    if not mint.endswith("pump") or not 32 <= len(mint) <= 44:
+    """A Solana mint is base58 and 32 to 44 characters. The pump suffix is not required."""
+    if not 32 <= len(mint) <= 44:
         return False
     return all(char in _ALPHABET for char in mint)
 

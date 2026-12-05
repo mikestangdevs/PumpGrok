@@ -47,7 +47,7 @@ def _facts(**overrides: object) -> TokenFacts:
         "lp_locked_pct": Decimal("100"),
         "lp_kind": "amm",
         "top10_holder_pct": Decimal("20"),
-        "sniper_bundle_pct": Decimal("5"),
+        "insider_network_pct": Decimal("5"),
         "volume_m5_usd": Decimal("5000"),
         "volume_h1_usd": Decimal("20000"),
         "liquidity_usd": Decimal("20000"),
@@ -65,6 +65,7 @@ def _facts(**overrides: object) -> TokenFacts:
         "honeypot_flagged": False,
         "smart_wallets_inside": 0,
         "smart_wallets_selling": 0,
+        "quote_reserve_sol": Decimal("100"),
     }
     base.update(overrides)
     return TokenFacts(**base)  # type: ignore[arg-type]
@@ -74,7 +75,7 @@ def test_packaged_thresholds_match_the_stated_gates() -> None:
     cfg = load_funnel_config()
     assert cfg.min_lp_locked_pct == Decimal("90")
     assert cfg.max_top10_holder_pct == Decimal("30")
-    assert cfg.max_sniper_bundle_pct == Decimal("20")
+    assert cfg.max_insider_network_pct == Decimal("20")
     assert cfg.min_volume_m5_usd == Decimal("3000")
     assert cfg.ticket_usd == Decimal("25")
     assert cfg.max_open_positions == 4
@@ -84,7 +85,8 @@ def test_packaged_thresholds_match_the_stated_gates() -> None:
     assert cfg.hard_stop_pct == Decimal("-0.25")
     assert cfg.liquidity_drop_pct == Decimal("0.30")
     assert cfg.max_hold_seconds == 21600
-    assert cfg.min_entry_liquidity_usd == Decimal("20000")
+    assert cfg.min_entry_liquidity_usd == Decimal("8000")
+    assert cfg.min_quote_reserve_sol == Decimal("70")
     assert cfg.min_age_seconds == 600
     assert cfg.scout_interval_seconds == 300
     assert cfg.scout_max_mints == 10
@@ -243,7 +245,7 @@ def test_rugcheck_curve_parses_as_bonding_curve() -> None:
     facts = build_facts(_MINT, rug, None)
     assert facts.lp_kind == "bonding_curve"
     assert facts.mint_revoked is True
-    assert facts.sniper_bundle_pct == Decimal(0)
+    assert facts.insider_network_pct is None
 
 
 def test_amm_pool_is_left_out_of_top10() -> None:
@@ -261,7 +263,13 @@ def test_amm_pool_is_left_out_of_top10() -> None:
             {
                 "marketType": "pump_fun_amm",
                 "pubkey": "Pool",
-                "lp": {"lpLockedPct": Decimal("95")},
+                "lp": {
+                    "lpLockedPct": Decimal("95"),
+                    "baseUSD": Decimal("8000"),
+                    "quoteUSD": Decimal("8000"),
+                    "quote": Decimal("100"),
+                    "quoteMint": "So11111111111111111111111111111111111111112",
+                },
             }
         ],
         "knownAccounts": {"Pool": {"type": "AMM"}},
@@ -485,7 +493,7 @@ def test_article_thresholds_reject_dev_flow_runup_and_honeypot() -> None:
     assert "runup" not in evaluate_gates(_facts(runup_pct=Decimal("300")), cfg).reasons
     assert "honeypot" in evaluate_gates(_facts(buys_h1=20, sells_h1=0), cfg).reasons
     assert "too_new" in evaluate_gates(_facts(age_seconds=60), cfg).reasons
-    assert "liquidity_floor" in evaluate_gates(_facts(liquidity_usd=Decimal("10000")), cfg).reasons
+    assert "liquidity_floor" in evaluate_gates(_facts(liquidity_usd=Decimal("7000")), cfg).reasons
     paced = evaluate_gates(
         _facts(volume_m5_usd=Decimal("4000"), volume_h1_usd=Decimal("120000")),
         cfg,

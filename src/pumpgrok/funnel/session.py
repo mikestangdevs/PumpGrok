@@ -164,11 +164,36 @@ async def _evaluate(
             continue
         facts = await feed.load(mint)
         evaluated += 1
+        _ack_migration(feed, mint)
         if facts is None:
             _record_fetch_failure(ledger, mint, ts, now_ms)
             continue
+        facts = _with_migration_age(feed, facts, now_ms)
         judgements.append(_one_judgement(facts, cfg, signal, ledger, ts=ts, now_ms=now_ms))
     return judgements, evaluated
+
+
+def _with_migration_age(feed: FunnelFeed, facts: TokenFacts, now_ms: int) -> TokenFacts:
+    if facts.pair_created_ms is not None or facts.age_seconds is not None:
+        return facts
+    migrated = _migration_ms(feed, facts.mint)
+    if migrated is None:
+        return facts
+    return replace(facts, age_seconds=max(0, (now_ms - migrated) // 1000))
+
+
+def _ack_migration(feed: FunnelFeed, mint: str) -> None:
+    ack = getattr(feed, "ack_migration", None)
+    if callable(ack):
+        ack(mint)
+
+
+def _migration_ms(feed: FunnelFeed, mint: str) -> int | None:
+    look = getattr(feed, "migration_ms", None)
+    if not callable(look):
+        return None
+    found = look(mint)
+    return found if isinstance(found, int) else None
 
 
 def _one_judgement(
@@ -291,8 +316,9 @@ def _open_ranked(
     now_ms: int,
 ) -> int:
     open_mints = {pos.mint for pos in positions}
-    deployed = sum((pos.cost_usd_remaining for pos in positions), start=Decimal(0))
-    slots = cfg.max_open_positions - len(positions)
+    current = [pos for pos in positions if pos.config_version == cfg.config_version]
+    deployed = sum((pos.cost_usd_remaining for pos in current), start=Decimal(0))
+    slots = cfg.max_open_positions - len(current)
     ranked = sorted(
         (item for item in judgements if item.passed),
         key=lambda item: (-(item.weight or Decimal(0)), item.facts.mint),
@@ -346,7 +372,7 @@ def _record_fetch_failure(ledger: Ledger, mint: str, ts: str, now_ms: int) -> No
         lp_locked_pct=None,
         lp_kind="missing",
         top10_holder_pct=None,
-        sniper_bundle_pct=None,
+        insider_network_pct=None,
         volume_m5_usd=None,
         volume_h1_usd=None,
         liquidity_usd=None,

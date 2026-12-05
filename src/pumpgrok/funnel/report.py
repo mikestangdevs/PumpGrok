@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 
@@ -18,20 +18,24 @@ def render_report(cfg: FunnelConfig, *, day: str | None = None) -> str:
     """Daily and all-time paper numbers. Read-only: a missing file is an empty report."""
     if not cfg.ledger_path.is_file():
         return f"paper funnel ledger: no file yet at {cfg.ledger_path}\n"
-    ledger = Ledger.read(cfg.ledger_path)
+    ledger = Ledger.read(cfg.ledger_path, config_version=cfg.config_version)
     try:
         closed = ledger.closed_positions()
-        opened = ledger.open_positions()
+        opened = [
+            pos for pos in ledger.open_positions() if pos.config_version == cfg.config_version
+        ]
     finally:
         ledger.close()
     scoped = [pos for pos in closed if day is None or pos.closed_ts.startswith(day)]
     lines = [
         "PumpGrok paper funnel",
         f"ledger: {cfg.ledger_path}",
+        f"config version: {cfg.config_version}",
         f"scope: {day or 'all closed positions'}",
         f"paper equity usd: {_fmt(cfg.paper_equity_usd)}",
         f"closed positions: {len(scoped)}",
     ]
+    lines.extend(_version_lines(cfg))
     lines.extend(_outcome_lines(scoped, cfg.paper_equity_usd))
     lines.append("daily realized pnl usd:")
     daily = _daily(closed)
@@ -48,7 +52,7 @@ def render_report(cfg: FunnelConfig, *, day: str | None = None) -> str:
             f" last {_fmt(pos.last_price)} reason {pos.last_reason}"
         )
     lines.append("gate rejections:")
-    counts = ledger_counts(cfg.ledger_path)
+    counts = ledger_counts(cfg.ledger_path, cfg.config_version)
     if not counts:
         lines.append("  (none)")
     else:
@@ -71,6 +75,30 @@ def render_report(cfg: FunnelConfig, *, day: str | None = None) -> str:
         f"plus {cfg.slippage_bps} bps slippage each side"
     )
     return "\n".join(lines) + "\n"
+
+
+def _version_lines(cfg: FunnelConfig) -> list[str]:
+    ledger = Ledger.read(cfg.ledger_path, config_version=cfg.config_version)
+    try:
+        first, last = ledger.version_bounds()
+    finally:
+        ledger.close()
+    if first is None or last is None:
+        return [
+            "version first row: none",
+            "paper days on this version: 0",
+            "promotion clock starts at the first row of this config version",
+        ]
+    days = (last - first) // 86_400_000
+    return [
+        f"version first row: {_stamp(first)}",
+        f"paper days on this version: {days}",
+        "promotion clock starts at the first row of this config version",
+    ]
+
+
+def _stamp(epoch_ms: int) -> str:
+    return datetime.fromtimestamp(epoch_ms / 1000, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _outcome_lines(closed: list[Position], equity: Decimal) -> list[str]:
@@ -229,8 +257,8 @@ def _signal_lines(path: Path, minimum: int) -> list[str]:
     return lines
 
 
-def ledger_counts(path: Path) -> list[tuple[str, int]]:
-    ledger = Ledger.read(path)
+def ledger_counts(path: Path, config_version: str = "") -> list[tuple[str, int]]:
+    ledger = Ledger.read(path, config_version=config_version)
     try:
         return ledger.rejection_counts()
     finally:
