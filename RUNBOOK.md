@@ -86,3 +86,9 @@ The blotter is on the named volume at `/app/var/paper_funnel.sqlite`. Restart th
 ## What the loop will not do
 
 It will not subscribe to a PumpPortal trade stream, call a URL with a query string, or follow an HTTP redirect. A mint still on the bonding curve fails the LP gate even when a data source reports the curve liquidity as locked. Missing authority, holder, volume, or creator data is a rejection.
+
+## External calls
+
+There is no Telegram client. A future adapter calls `pumpgrok.funnel.signals.note_external_call(caller, mint)` after the session has installed the config source. Caller weights live in `src/pumpgrok/config/paper_funnel.toml` under `[signals]`. Kit0 is `0.1`, TrashBoat is `-0.1`, and Tradewiki Wiki, BAY BAY, and Kamello are `0`. Those numbers only order mints that already passed the gates. The ticket stays 25 USD.
+
+Each call is a row in `signal_calls` (caller, mint, time, configured weight). The first paper price is the baseline. A later price fills the forward return. `pumpgrok paper report` prints the count and the mean forward return. The configured weight stays in place until that caller has 30 calls; the report then says `rescore_ready` and still does not edit the file.

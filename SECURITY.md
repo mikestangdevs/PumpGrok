@@ -83,4 +83,6 @@ Reviewed the tree for key handling, outbound network, shell execution, obfuscati
 
 8. A search of `src/` and `scripts/` found no `curl | sh`, no `eval` or `exec` of remote text, and no pickle load on the paper path. `scripts/hermes-bootstrap.sh` and `scripts/hermes-verify-isolation.sh` still shell out, with an env-name blocklist for key-like variables. The funnel does not call them. Settings load still refuses key-like `PUMPGROK_*` names and key-bearing URL values. `PUMPGROK_KILLSWITCH` is the existing allowlisted latch, not a new secret.
 
-9. Token metadata and social text stay untrusted. The signal hook (`pumpgrok.funnel.signals`) can add a non-negative weight only after every gate has passed. It cannot change ticket size, and a failing or negative signal is recorded as weight zero. There is no dynamic import of a signal module.
+9. Token metadata and social text stay untrusted. Caller weights are applied only after every gate has passed, and they do not change ticket size. There is no dynamic import of a signal module.
+
+10. Caller names and mints submitted through `note_external_call` are untrusted text. They are trimmed to ASCII and stored in the paper blotter. They are not executed, and this tree does not open a Telegram client. A configured weight, including TrashBoat's small negative weight, only orders mints that already passed the gates. It does not change the fixed ticket.

@@ -30,7 +30,12 @@
     {
       "cmd": "pumpgrok paper session --minutes 25",
       "exit_code": 0,
-      "note": "2026-12-05 03:25:58Z through 03:50:47Z. Log ended with the report and no traceback. Ledger var/paper_funnel.sqlite is local and gitignored."
+      "note": "2026-12-05 03:25:58Z through 03:50:47Z, before caller-weight logging. Log ended with the report and no traceback."
+    },
+    {
+      "cmd": "pytest -q tests/funnel",
+      "exit_code": 0,
+      "note": "Includes config caller weights, tie-break ranking, fixed ticket size, and forward-return logging."
     }
   ],
   "claims": [
@@ -45,6 +50,10 @@
     {
       "claim": "A 25 minute paper session against PumpPortal, Rugcheck, and DexScreener wrote the blotter and printed the report.",
       "evidence_command_index": 5
+    },
+    {
+      "claim": "Configured caller weights rank gate-passers only, leave the ticket at 25 USD, and a logged call stores a later forward return.",
+      "evidence_command_index": 6
     }
   ],
   "unverified": [
@@ -52,6 +61,7 @@
     "The seat-prefixed branch gate in .github/workflows/gates.yml rejects a cursor/ branch, so that workflow will fail on the pull request.",
     "Paid Solana RPC holder and sniper indexes were not used. Dev-sell detection only sees a creator who appears in the Rugcheck top-holder list.",
     "pump.fun frontend REST returned HTTP 530 and 404 from this host and was not called.",
-    "Docker image build of the new session command was not run. systemd and docker run steps in RUNBOOK.md were not executed on a separate host."
+    "Docker image build of the new session command was not run. systemd and docker run steps in RUNBOOK.md were not executed on a separate host.",
+    "No Telegram client was added. Caller-weight logging was unit-tested. It was not fed a live call during the 25 minute session."
   ]
 }

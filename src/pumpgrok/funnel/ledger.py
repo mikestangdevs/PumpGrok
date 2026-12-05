@@ -85,6 +85,23 @@ CREATE TABLE IF NOT EXISTS notes (
   ts TEXT NOT NULL,
   note TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS signal_calls (
+  id INTEGER PRIMARY KEY,
+  caller TEXT NOT NULL,
+  mint TEXT NOT NULL,
+  called_ts TEXT NOT NULL,
+  called_ms INTEGER NOT NULL,
+  configured_weight TEXT NOT NULL,
+  price_at_call TEXT NOT NULL,
+  last_price TEXT NOT NULL,
+  last_price_ts TEXT NOT NULL,
+  last_mark_ms INTEGER NOT NULL,
+  max_price TEXT NOT NULL,
+  min_price TEXT NOT NULL,
+  return_from_call TEXT NOT NULL,
+  peak_return TEXT NOT NULL,
+  trough_return TEXT NOT NULL
+);
 """
 
 
@@ -292,6 +309,101 @@ class Ledger:
             for row in rows
         ]
 
+    def add_signal_call(
+        self,
+        *,
+        caller: str,
+        mint: str,
+        ts: str,
+        epoch_ms: int,
+        configured_weight: Decimal,
+    ) -> None:
+        """Append one external call. Forward prices start empty."""
+        self._conn().execute(
+            """
+            INSERT INTO signal_calls (
+              caller, mint, called_ts, called_ms, configured_weight, price_at_call,
+              last_price, last_price_ts, last_mark_ms, max_price, min_price,
+              return_from_call, peak_return, trough_return
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            """,
+            (
+                caller,
+                mint,
+                ts,
+                epoch_ms,
+                _text(configured_weight),
+                "",
+                "",
+                "",
+                0,
+                "",
+                "",
+                "",
+                "",
+                "",
+            ),
+        )
+        self._conn().commit()
+
+    def mark_signal_mint(self, mint: str, price: Decimal, ts: str, now_ms: int) -> None:
+        """First price is the baseline. A later price fills the forward return."""
+        if price <= 0:
+            return
+        rows = (
+            self._conn()
+            .execute(
+                """
+            SELECT id, price_at_call, max_price, min_price
+            FROM signal_calls WHERE mint = ?
+            """,
+                (mint,),
+            )
+            .fetchall()
+        )
+        for row in rows:
+            self._conn().execute(
+                """
+                UPDATE signal_calls SET
+                  price_at_call=?, last_price=?, last_price_ts=?, last_mark_ms=?,
+                  max_price=?, min_price=?, return_from_call=?, peak_return=?, trough_return=?
+                WHERE id=?
+                """,
+                _signal_mark(row, price, ts, now_ms),
+            )
+        if rows:
+            self._conn().commit()
+
+    def signal_mints_due(self, now_ms: int, poll_seconds: int, limit: int) -> list[str]:
+        """Mints whose forward price is missing or older than the poll gap."""
+        if limit <= 0:
+            return []
+        cutoff = now_ms - poll_seconds * 1000
+        rows = self._conn().execute(
+            """
+            SELECT mint FROM (
+              SELECT mint, MIN(last_mark_ms) AS mark_ms FROM signal_calls GROUP BY mint
+            )
+            WHERE mark_ms = 0 OR mark_ms <= ?
+            ORDER BY mark_ms, mint
+            LIMIT ?
+            """,
+            (cutoff, limit),
+        )
+        return [str(row["mint"]) for row in rows]
+
+    def signal_caller_stats(self) -> list[tuple[str, Decimal, int, int, Decimal | None]]:
+        """Caller, latest configured weight, count, priced count, mean forward return."""
+        rows = self._conn().execute(
+            "SELECT caller, configured_weight, return_from_call FROM signal_calls ORDER BY id"
+        )
+        buckets: dict[str, list[tuple[str, str]]] = {}
+        for row in rows:
+            buckets.setdefault(str(row["caller"]), []).append(
+                (str(row["configured_weight"]), str(row["return_from_call"]))
+            )
+        return [_caller_stat(caller, items) for caller, items in sorted(buckets.items())]
+
     def _conn(self) -> sqlite3.Connection:
         if self._db is None:
             raise RuntimeError("ledger is closed")
@@ -300,6 +412,45 @@ class Ledger:
 
 def _text(value: Decimal) -> str:
     return format(value, "f")
+
+
+def _signal_mark(row: sqlite3.Row, price: Decimal, ts: str, now_ms: int) -> tuple[object, ...]:
+    first_text = str(row["price_at_call"])
+    if not first_text:
+        text = _text(price)
+        return (text, text, ts, now_ms, text, text, "", "", "", int(row["id"]))
+    first = Decimal(first_text)
+    peak = _span(row["max_price"], price, max)
+    trough = _span(row["min_price"], price, min)
+    return (
+        _text(first),
+        _text(price),
+        ts,
+        now_ms,
+        _text(peak),
+        _text(trough),
+        _text((price - first) / first),
+        _text((peak - first) / first),
+        _text((trough - first) / first),
+        int(row["id"]),
+    )
+
+
+def _span(stored: object, price: Decimal, choose: object) -> Decimal:
+    text = str(stored)
+    if not text:
+        return price
+    if choose is max:
+        return max(Decimal(text), price)
+    return min(Decimal(text), price)
+
+
+def _caller_stat(
+    caller: str, items: list[tuple[str, str]]
+) -> tuple[str, Decimal, int, int, Decimal | None]:
+    returns = [Decimal(item[1]) for item in items if item[1]]
+    mean = None if not returns else sum(returns, start=Decimal(0)) / Decimal(len(returns))
+    return (caller, Decimal(items[-1][0]), len(items), len(returns), mean)
 
 
 def _opt(value: Decimal | None) -> str:

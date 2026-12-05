@@ -15,7 +15,7 @@ from pumpgrok.funnel.feed import LiveFeed
 from pumpgrok.funnel.ledger import Ledger
 from pumpgrok.funnel.report import render_report
 from pumpgrok.funnel.session import run_session
-from pumpgrok.funnel.signals import current_signal_source
+from pumpgrok.funnel.signals import ConfigSignal, install_signal_source
 from pumpgrok.replay.clock import WallClock
 
 __all__ = ["paper_funnel_command"]
@@ -51,6 +51,8 @@ def _session(args: argparse.Namespace, cfg: FunnelConfig) -> int:
     clock = WallClock()
     ledger = Ledger(cfg.ledger_path)
     feed = LiveFeed(cfg, clock, ledger)
+    signal = ConfigSignal(cfg.callers)
+    install_signal_source(signal)
     try:
         asyncio.run(
             run_session(
@@ -58,7 +60,7 @@ def _session(args: argparse.Namespace, cfg: FunnelConfig) -> int:
                 ledger,
                 cfg,
                 clock=clock,
-                signal=current_signal_source(),
+                signal=signal,
                 minutes=int(args.minutes),
             )
         )

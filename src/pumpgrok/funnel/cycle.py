@@ -145,10 +145,10 @@ def consider_mark(
 
 def _weight(signal: SignalSource, mint: str) -> Decimal:
     try:
-        value = signal.weight(mint)
+        raw: object = signal.weight(mint)
     except Exception as exc:
         log.info("signal weight failed mint=%s error=%s", mint, type(exc).__name__)
         return Decimal(0)
-    if not isinstance(value, Decimal) or value < 0:
-        return Decimal(0)
-    return value
+    if isinstance(raw, Decimal):
+        return raw
+    return Decimal(0)

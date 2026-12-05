@@ -19,7 +19,7 @@ from pumpgrok.funnel.market_parse import build_facts
 from pumpgrok.funnel.models import Mark, TokenFacts
 from pumpgrok.funnel.report import render_report
 from pumpgrok.funnel.session import run_once
-from pumpgrok.funnel.signals import NullSignal
+from pumpgrok.funnel.signals import ConfigSignal, NullSignal
 from pumpgrok.replay.clock import FixtureClock
 
 _MINT = "A" * 40 + "pump"
@@ -75,6 +75,13 @@ def test_packaged_thresholds_match_the_stated_gates() -> None:
     assert cfg.liquidity_drop_pct == Decimal("0.30")
     assert cfg.max_hold_seconds == 21600
     assert cfg.take_profit[-1].sell_fraction_of_original == Decimal("1")
+    weights = {caller.name: caller.weight for caller in cfg.callers}
+    assert weights["Kit0"] == Decimal("0.1")
+    assert weights["Tradewiki Wiki"] == Decimal(0)
+    assert weights["TrashBoat"] == Decimal("-0.1")
+    assert weights["BAY BAY"] == Decimal(0)
+    assert weights["Kamello"] == Decimal(0)
+    assert cfg.signal_min_calls == 30
 
 
 def test_gates_fail_closed_when_a_fact_is_missing() -> None:
@@ -184,7 +191,7 @@ def test_negative_weight_cannot_block_a_pass() -> None:
 
     judged = judge(_facts(), cfg, Negative())
     assert judged.passed
-    assert judged.weight == Decimal(0)
+    assert judged.weight == Decimal("-5")
 
 
 def test_rugcheck_curve_parses_as_bonding_curve() -> None:
@@ -292,6 +299,9 @@ class _Weighted:
         self.calls.append(mint)
         return self._weights[mint]
 
+    def take_calls(self) -> tuple[object, ...]:
+        return ()
+
 
 @pytest.mark.asyncio
 async def test_higher_weight_takes_the_only_slot(tmp_path: Path) -> None:
@@ -333,3 +343,93 @@ async def test_kill_switch_flattens_and_blocks_entries(tmp_path: Path) -> None:
     assert stats.opened == 0
     assert stats.closed == 1
     assert closed[0].last_reason == "kill_switch"
+
+
+def test_logged_call_does_not_bypass_a_failed_gate() -> None:
+    cfg = load_funnel_config()
+    signal = ConfigSignal(cfg.callers)
+    signal.submit("Kit0", _MINT)
+    judged = judge(_facts(mint_revoked=False), cfg, signal)
+    assert not judged.passed
+    assert judged.weight is None
+    assert signal.weight(_MINT) == Decimal("0.1")
+
+
+@pytest.mark.asyncio
+async def test_kit0_wins_the_tie_and_ticket_stays_fixed(tmp_path: Path) -> None:
+    cfg = _cfg(tmp_path)
+    signal = ConfigSignal(cfg.callers)
+    kit = _facts(mint=_MINT, symbol="KIT")
+    trash = _facts(mint=_MINT_B, symbol="TRASH")
+    signal.submit("TrashBoat", trash.mint)
+    signal.submit("Kit0", kit.mint)
+    feed = _Feed({kit.mint: kit, trash.mint: trash}, {})
+    ledger = Ledger(cfg.ledger_path)
+    clock = FixtureClock(1_700_000_000)
+    try:
+        stats = await run_once(feed, ledger, cfg, clock, signal)
+        opens = ledger.open_positions()
+    finally:
+        ledger.close()
+    assert stats.opened == 1
+    assert opens[0].symbol == "KIT"
+    assert opens[0].cost_usd_original == Decimal("25")
+
+
+@pytest.mark.asyncio
+async def test_negative_caller_still_enters_when_it_is_the_only_pass(tmp_path: Path) -> None:
+    cfg = _cfg(tmp_path)
+    signal = ConfigSignal(cfg.callers)
+    trash = _facts(mint=_MINT, symbol="TRASH")
+    signal.submit("TrashBoat", trash.mint)
+    feed = _Feed({trash.mint: trash}, {})
+    ledger = Ledger(cfg.ledger_path)
+    clock = FixtureClock(1_700_000_000)
+    try:
+        stats = await run_once(feed, ledger, cfg, clock, signal)
+        opens = ledger.open_positions()
+    finally:
+        ledger.close()
+    assert stats.opened == 1
+    assert opens[0].cost_usd_original == Decimal("25")
+
+
+def test_call_log_keeps_forward_return_and_holds_the_config_weight(tmp_path: Path) -> None:
+    cfg = _cfg(tmp_path)
+    ledger = Ledger(cfg.ledger_path)
+    try:
+        ledger.add_signal_call(
+            caller="Kit0",
+            mint=_MINT,
+            ts="2026-12-05T00:00:00.000000Z",
+            epoch_ms=1_000,
+            configured_weight=Decimal("0.1"),
+        )
+        ledger.mark_signal_mint(_MINT, Decimal("1"), "2026-12-05T00:00:01.000000Z", 2_000)
+        first = ledger.signal_caller_stats()
+        ledger.mark_signal_mint(_MINT, Decimal("1.2"), "2026-12-05T00:05:00.000000Z", 3_000)
+        stats = ledger.signal_caller_stats()
+    finally:
+        ledger.close()
+    assert first[0][3] == 0
+    caller, weight, count, priced, mean = stats[0]
+    assert caller == "Kit0"
+    assert weight == Decimal("0.1")
+    assert count == 1
+    assert priced == 1
+    assert mean == Decimal("0.2")
+    report = render_report(cfg)
+    assert "Kit0 weight=0.10000000 calls=1 priced=1" in report
+    assert "config_weight_held" in report
+    assert "rescore_ready" not in report
+
+
+def test_zero_weight_callers_do_not_move_the_rank() -> None:
+    signal = ConfigSignal(load_funnel_config().callers)
+    signal.submit("Tradewiki Wiki", _MINT)
+    signal.submit("BAY BAY", _MINT)
+    signal.submit("Kamello", _MINT)
+    assert signal.weight(_MINT) == Decimal(0)
+    signal.submit("Kit0", _MINT)
+    signal.submit("TrashBoat", _MINT)
+    assert signal.weight(_MINT) == Decimal(0)

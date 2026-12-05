@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 
 from pumpgrok.config.sections.core import KEY_BEARING_VALUE_RE
 from pumpgrok.funnel.numbers import parse_decimal
+from pumpgrok.funnel.signals import CallerWeight
 
 __all__ = [
     "FunnelConfig",
@@ -78,6 +79,10 @@ class FunnelConfig:
     max_hold_seconds: int
     dev_sell_drop_pct_points: Decimal
     take_profit: tuple[TakeProfit, ...]
+    signal_min_calls: int
+    signal_outcome_poll_seconds: int
+    signal_max_outcome_marks: int
+    callers: tuple[CallerWeight, ...]
 
 
 def packaged_config_path() -> Path:
@@ -104,6 +109,7 @@ def _build(raw: object) -> FunnelConfig:
     gates = _table(root, "gates")
     risk = _table(root, "risk")
     exits = _table(root, "exits")
+    signals = _table(root, "signals")
     return FunnelConfig(
         ledger_path=_path(funnel, "ledger_path"),
         kill_switch_file=_path(funnel, "kill_switch_file"),
@@ -149,6 +155,10 @@ def _build(raw: object) -> FunnelConfig:
         max_hold_seconds=_int(exits, "max_hold_seconds", 1, 86_400 * 14),
         dev_sell_drop_pct_points=_dec(exits, "dev_sell_drop_pct_points", Decimal(0), Decimal(100)),
         take_profit=_ladder(exits),
+        signal_min_calls=_int(signals, "min_calls_before_rescore", 1, 10_000),
+        signal_outcome_poll_seconds=_int(signals, "outcome_poll_seconds", 5, 86_400),
+        signal_max_outcome_marks=_int(signals, "max_outcome_marks_per_poll", 0, 10),
+        callers=_callers(signals),
     )
 
 
@@ -232,3 +242,29 @@ def _ladder(exits: dict[str, object]) -> tuple[TakeProfit, ...]:
     if ordered[-1].sell_fraction_of_original != Decimal(1):
         raise FunnelConfigError("take_profit ladder must end at a full sell")
     return ordered
+
+
+def _callers(signals: dict[str, object]) -> tuple[CallerWeight, ...]:
+    raw = signals.get("callers")
+    if not isinstance(raw, list) or not raw:
+        raise FunnelConfigError("signals.callers missing")
+    found: list[CallerWeight] = []
+    names: set[str] = set()
+    for item in raw:
+        caller = _one_caller(item, names)
+        names.add(caller.name)
+        found.append(caller)
+    return tuple(found)
+
+
+def _one_caller(item: object, names: set[str]) -> CallerWeight:
+    if not isinstance(item, dict):
+        raise FunnelConfigError("signals caller invalid")
+    row = {str(key): value for key, value in item.items()}
+    name = row.get("name")
+    if not isinstance(name, str):
+        raise FunnelConfigError("signals caller name missing")
+    clean = " ".join(name.split())
+    if not clean or clean in names:
+        raise FunnelConfigError("signals caller name missing or duplicated")
+    return CallerWeight(clean, _dec(row, "weight", Decimal("-1"), Decimal("1")))

@@ -59,3 +59,32 @@ sell_fraction_of_original = "0.50"
 [[exits.take_profit]]
 gain_pct = "1.50"
 sell_fraction_of_original = "1"
+
+# Caller weights are tiebreakers after every gate has passed.
+# They do not change the fixed ticket and they do not open a failed mint.
+# Scores stay at these values until a caller has min_calls_before_rescore
+# logged calls with a forward price. The session does not rewrite this file.
+[signals]
+min_calls_before_rescore = 30
+outcome_poll_seconds = 60
+max_outcome_marks_per_poll = 2
+
+[[signals.callers]]
+name = "Kit0"
+weight = "0.1"
+
+[[signals.callers]]
+name = "Tradewiki Wiki"
+weight = "0"
+
+[[signals.callers]]
+name = "TrashBoat"
+weight = "-0.1"
+
+[[signals.callers]]
+name = "BAY BAY"
+weight = "0"
+
+[[signals.callers]]
+name = "Kamello"
+weight = "0"

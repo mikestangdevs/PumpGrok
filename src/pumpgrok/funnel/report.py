@@ -52,6 +52,8 @@ def render_report(cfg: FunnelConfig, *, day: str | None = None) -> str:
         lines.append("  (none)")
     else:
         lines.extend(f"  {name} {count}" for name, count in counts[:12])
+    lines.append("signal calls:")
+    lines.extend(_signal_lines(cfg.ledger_path, cfg.signal_min_calls))
     lines.append("rate limit observations:")
     rates = ledger_rates(cfg.ledger_path)
     if not rates:
@@ -133,6 +135,25 @@ def _mean(values: list[Decimal]) -> Decimal:
 
 def _fmt(value: Decimal) -> str:
     return format(value.quantize(Decimal("0.00000001")), "f")
+
+
+def _signal_lines(path: Path, minimum: int) -> list[str]:
+    ledger = Ledger.read(path)
+    try:
+        stats = ledger.signal_caller_stats()
+    finally:
+        ledger.close()
+    if not stats:
+        return ["  (none)"]
+    lines: list[str] = []
+    for caller, weight, count, priced, mean in stats:
+        forward = "n/a" if mean is None else _fmt(mean)
+        state = "rescore_ready" if count >= minimum else "config_weight_held"
+        lines.append(
+            f"  {caller} weight={_fmt(weight)} calls={count} priced={priced} "
+            f"mean_forward_return={forward} {state}"
+        )
+    return lines
 
 
 def ledger_counts(path: Path) -> list[tuple[str, int]]:

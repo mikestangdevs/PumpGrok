@@ -11,6 +11,7 @@ from pumpgrok.funnel.cycle import apply_exit, consider_mark, judge, open_positio
 from pumpgrok.funnel.kill import kill_switch_engaged
 from pumpgrok.funnel.ledger import Ledger
 from pumpgrok.funnel.models import Judgement, Mark, PollStats, Position, TokenFacts
+from pumpgrok.funnel.signal_log import record_signal_calls, update_signal_outcomes
 from pumpgrok.funnel.signals import SignalSource
 from pumpgrok.replay.clock import Clock
 
@@ -71,6 +72,7 @@ async def run_once(
     """Exits first, then entries. A kill switch flattens and blocks new buys."""
     now_ms = int(clock.now() * 1000)
     ts = clock.utc_iso()
+    record_signal_calls(signal, ledger, ts=ts, now_ms=now_ms)
     kill = kill_switch_engaged(cfg.kill_switch_file)
     positions = ledger.open_positions()
     closed = await _exit_open(feed, ledger, cfg, clock=clock, positions=positions, kill=kill)
@@ -84,6 +86,9 @@ async def run_once(
         judgements, positions, ledger, cfg, ts=ts, now_ms=now_ms, kill=kill, halted=halted
     )
     _store_judgements(ledger, judgements, ts, now_ms)
+    await update_signal_outcomes(
+        feed, ledger, cfg, judgements, ledger.open_positions(), ts=ts, now_ms=now_ms
+    )
     return PollStats(
         discovered=len(discovered),
         evaluated=evaluated,
