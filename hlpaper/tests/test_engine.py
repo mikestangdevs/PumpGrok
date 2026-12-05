@@ -46,6 +46,8 @@ def test_cycle_opens_at_the_book_not_the_mark(tmp_path: Path) -> None:
     assert {row["variant"] for row in opens} == {3, 5, 10}
     decisions = app.ledger.query("SELECT entry_bias, reasons FROM decisions")
     assert decisions[0]["entry_bias"] == "long"
+    features = app.ledger.query("SELECT COUNT(*) AS n FROM level_features")
+    assert int(features[0]["n"]) > 0
 
 
 def test_low_max_leverage_skips_that_variant(tmp_path: Path) -> None:

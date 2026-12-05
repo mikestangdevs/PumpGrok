@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
@@ -10,6 +11,34 @@ from pathlib import Path
 import yaml
 
 from .decimals import d
+from .levels.hold import ORDERS_BASELINE_VERSION, hold_class, parse_duration
+
+
+@dataclass(frozen=True)
+class LevelSettings:
+    """Feature layer. `use_for_orders` is off unless a new config_version says otherwise."""
+
+    levels_version: str
+    use_for_orders: bool
+    estimated_hold: str
+    estimated_hold_seconds: int
+    scalp_max_seconds: int
+    hold_class_name: str
+    lookahead_bars: int
+    tap_atr: Decimal
+    bounce_atr: Decimal
+    break_atr: Decimal
+    swing_wing: int
+    slope_bars: int
+    round_neighbors: int
+    volume_quantile: Decimal
+    wall_multiple: Decimal
+    stop_buffer_atr: Decimal
+    history_bars: int
+    candle_budget: int
+    thin_n: int
+    scalp_weights: dict[str, Decimal]
+    swing_weights: dict[str, Decimal]
 
 
 @dataclass(frozen=True)
@@ -60,6 +89,7 @@ class Settings:
     promotion_min_days: int
     promotion_min_trades: int
     promotion_max_drawdown: Decimal
+    levels: LevelSettings
 
 
 def load_settings(path: Path) -> Settings:
@@ -69,7 +99,7 @@ def load_settings(path: Path) -> Settings:
         raise ValueError("config must be a mapping")
     if "mode" in raw or "enable_live" in raw:
         raise ValueError("config cannot set a trading mode; this process is paper-only")
-    digest = hashlib.sha256(text.encode()).hexdigest()
+    digest = _trading_digest(raw)
     cfg = _build(raw, digest, path)
     _validate(cfg)
     return cfg
@@ -149,6 +179,59 @@ def _build(raw: dict[str, object], digest: str, path: Path) -> Settings:
         promotion_min_days=int(str(promo["min_days"])),
         promotion_min_trades=int(str(promo["min_closed_trades"])),
         promotion_max_drawdown=d(promo["max_drawdown_fraction_of_start"]),
+        levels=_level_settings(raw),
+    )
+
+
+def _trading_digest(raw: dict[str, object]) -> str:
+    """Hash order-affecting config. Include levels only when they move stops."""
+    levels = raw.get("levels")
+    use_orders = isinstance(levels, dict) and bool(levels.get("use_for_orders"))
+    body = dict(raw)
+    if not use_orders:
+        body.pop("levels", None)
+    payload = json.dumps(body, sort_keys=True, default=str)
+    return hashlib.sha256(payload.encode()).hexdigest()
+
+
+def _weight_map(block: dict[str, object], name: str) -> dict[str, Decimal]:
+    raw = block.get(name)
+    if not isinstance(raw, dict) or not raw:
+        raise ValueError(f"levels.{name} must be a mapping")
+    return {str(key): d(value) for key, value in raw.items()}
+
+
+def _level_settings(raw: dict[str, object]) -> LevelSettings:
+    block = raw.get("levels")
+    if not isinstance(block, dict):
+        raise ValueError("levels must be a mapping")
+    use_orders = bool(block.get("use_for_orders"))
+    if use_orders and str(raw.get("config_version")) == ORDERS_BASELINE_VERSION:
+        raise ValueError("levels.use_for_orders changes stops and targets; bump config_version")
+    hold_seconds = parse_duration(str(block["estimated_hold"]))
+    scalp_seconds = parse_duration(str(block["scalp_max_hold"]))
+    return LevelSettings(
+        levels_version=str(block["levels_version"]),
+        use_for_orders=use_orders,
+        estimated_hold=str(block["estimated_hold"]),
+        estimated_hold_seconds=hold_seconds,
+        scalp_max_seconds=scalp_seconds,
+        hold_class_name=hold_class(hold_seconds, scalp_seconds),
+        lookahead_bars=int(str(block["lookahead_bars"])),
+        tap_atr=d(block["tap_atr"]),
+        bounce_atr=d(block["bounce_atr"]),
+        break_atr=d(block["break_atr"]),
+        swing_wing=int(str(block["swing_wing"])),
+        slope_bars=int(str(block["slope_bars"])),
+        round_neighbors=int(str(block["round_neighbors"])),
+        volume_quantile=d(block["volume_quantile"]),
+        wall_multiple=d(block["wall_multiple"]),
+        stop_buffer_atr=d(block["stop_buffer_atr"]),
+        history_bars=int(str(block["history_bars"])),
+        candle_budget=int(str(block["candle_budget"])),
+        thin_n=int(str(block["thin_n"])),
+        scalp_weights=_weight_map(block, "scalp_weights"),
+        swing_weights=_weight_map(block, "swing_weights"),
     )
 
 

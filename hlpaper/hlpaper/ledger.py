@@ -150,6 +150,64 @@ CREATE TABLE IF NOT EXISTS marks (
   config_version TEXT NOT NULL,
   config_hash TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS level_features (
+  id INTEGER PRIMARY KEY,
+  ts TEXT NOT NULL,
+  ts_ms INTEGER NOT NULL,
+  config_version TEXT NOT NULL,
+  config_hash TEXT NOT NULL,
+  levels_version TEXT NOT NULL,
+  coin TEXT NOT NULL,
+  timeframe TEXT NOT NULL,
+  hold_class TEXT NOT NULL,
+  weight TEXT NOT NULL,
+  ema9 TEXT NOT NULL,
+  ema20 TEXT NOT NULL,
+  ema200 TEXT NOT NULL,
+  dist9_pct TEXT NOT NULL,
+  dist20_pct TEXT NOT NULL,
+  dist200_pct TEXT NOT NULL,
+  dist9_atr TEXT NOT NULL,
+  dist20_atr TEXT NOT NULL,
+  dist200_atr TEXT NOT NULL,
+  stack TEXT NOT NULL,
+  slope9 TEXT NOT NULL,
+  slope20 TEXT NOT NULL,
+  slope200 TEXT NOT NULL,
+  atr TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS level_events (
+  id INTEGER PRIMARY KEY,
+  ts TEXT NOT NULL,
+  ts_ms INTEGER NOT NULL,
+  config_version TEXT NOT NULL,
+  config_hash TEXT NOT NULL,
+  levels_version TEXT NOT NULL,
+  coin TEXT NOT NULL,
+  timeframe TEXT NOT NULL,
+  level_type TEXT NOT NULL,
+  level_px TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  side TEXT NOT NULL,
+  close_px TEXT NOT NULL,
+  event_key TEXT NOT NULL UNIQUE
+);
+CREATE TABLE IF NOT EXISTS level_outcomes (
+  id INTEGER PRIMARY KEY,
+  ts TEXT NOT NULL,
+  ts_ms INTEGER NOT NULL,
+  config_version TEXT NOT NULL,
+  config_hash TEXT NOT NULL,
+  levels_version TEXT NOT NULL,
+  coin TEXT NOT NULL,
+  timeframe TEXT NOT NULL,
+  level_type TEXT NOT NULL,
+  level_px TEXT NOT NULL,
+  side TEXT NOT NULL,
+  outcome TEXT NOT NULL,
+  lookahead_bars INTEGER NOT NULL,
+  event_key TEXT NOT NULL UNIQUE
+);
 """
 
 
@@ -326,6 +384,40 @@ class Ledger:
               ts, ts_ms, config_version, config_hash, coin, net_notional, net_change,
               cluster_px, cluster_notional, n_accounts, mark
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            values,
+        )
+
+    def insert_level_feature(self, values: tuple[object, ...]) -> None:
+        self.conn.execute(
+            """
+            INSERT INTO level_features (
+              ts, ts_ms, config_version, config_hash, levels_version, coin, timeframe,
+              hold_class, weight, ema9, ema20, ema200, dist9_pct, dist20_pct, dist200_pct,
+              dist9_atr, dist20_atr, dist200_atr, stack, slope9, slope20, slope200, atr
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            values,
+        )
+
+    def insert_level_event(self, values: tuple[object, ...]) -> None:
+        self.conn.execute(
+            """
+            INSERT OR IGNORE INTO level_events (
+              ts, ts_ms, config_version, config_hash, levels_version, coin, timeframe,
+              level_type, level_px, kind, side, close_px, event_key
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            values,
+        )
+
+    def insert_level_outcome(self, values: tuple[object, ...]) -> None:
+        self.conn.execute(
+            """
+            INSERT OR IGNORE INTO level_outcomes (
+              ts, ts_ms, config_version, config_hash, levels_version, coin, timeframe,
+              level_type, level_px, side, outcome, lookahead_bars, event_key
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             values,
         )

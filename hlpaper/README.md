@@ -178,6 +178,43 @@ previous sample, and the 0.5 percent liquidation-price bin with the most
 notional. The report groups forward 4h returns by net-long, net-short, and
 flat. A bucket with fewer than 30 samples is marked `too_thin`.
 
+## Levels
+
+Multi-timeframe features are logged beside the paper books. They do not
+change entries, stops, or targets while `levels.use_for_orders` is false,
+which is the default. Turning that flag on changes stop and target placement,
+so the loader refuses it until `config_version` is no longer `2026-12-05.1`.
+
+Timeframes from `candleSnapshot`: 1m, 5m, 15m, 30m, 1h, 4h, 1d, 1w. The 1h
+series is the one the regime filter already fetches. The others are cached.
+1m refreshes every minute. 4h, 1d, and 1w refresh on their own bar scale.
+Each cycle requests at most `levels.candle_budget` new snapshots (default 8)
+so the info weight stays inside the public rate limit.
+
+On every timeframe the log stores EMA 9, 20, and 200, distance to each in
+percent and in ATR, slope over 3 bars, stack order (bull 9>20>200, bear
+9<20<200, otherwise mixed), and tap / reclaim / reject events.
+
+Key levels are swing highs and lows, the prior completed day and week high,
+low, and close, high-volume nodes from candle volume, round-number grids,
+liquidation clusters from the whale watch, and l2 book size walls.
+
+Round grids scale with price magnitude. The fine step is one twentieth of the
+decade and the coarse step is one tenth. A price in the thousands, such as
+ETH, uses 50 and 100, so 1500, 1550, and 2550 are levels.
+
+A tap is tagged after `lookahead_bars` (default 6) on that timeframe. Pump
+means price moved away by `bounce_atr` before a close broke the level by
+`break_atr`. Dump means the break came first. The lab prints bounce and
+break rates by asset, timeframe, and level type, and marks `too_thin` when
+n is under 30.
+
+The hold estimate is explicit: `estimated_hold: 4h`. Holds of `scalp_max_hold`
+(60m) or less weight 1m, 5m, and 15m. Longer holds weight 1h, 4h, 1d, and 1w.
+When orders are enabled, a stop is placed beyond the nearest level in the
+stop direction, not on the level, and the size is reduced so risk stays 1
+percent. The ATR stop is kept when it is already beyond that level.
+
 ## Ledger and report
 
 SQLite at `var/hlpaper.sqlite` (gitignored). Every table has

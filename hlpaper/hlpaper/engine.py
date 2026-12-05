@@ -20,6 +20,9 @@ from .errors import DataError
 from .filters import assess
 from .funding import funding_payment, hours_due, rates_by_hour
 from .ledger import Ledger
+from .levels.feed import LevelCache
+from .levels.orders import adjusted_plan
+from .levels.run import record_levels
 from .liquidations import liquidation_notional, okx_url
 from .margin import liquidation_price
 from .models import Assessment, Asset, Book, Candle, Level, Position
@@ -84,6 +87,9 @@ class App:
     prev_oi: dict[str, Decimal] = field(default_factory=dict)
     freeze_until_ms: int = 0
     whales: WhaleBook = field(default_factory=WhaleBook)
+    level_cache: LevelCache = field(default_factory=LevelCache)
+    clusters: dict[str, Decimal | None] = field(default_factory=dict)
+    targets: dict[tuple[int, str], Decimal] = field(default_factory=dict)
 
 
 def boot(cfg: Settings, source: Source, ledger: Ledger, kill_path: Path) -> App:
@@ -114,7 +120,7 @@ def note_config_hash(ledger: Ledger, version: str, config_hash: str) -> None:
         return
     if prev != config_hash:
         log.warning(
-            "config_version %s file bytes changed; bump config_version before reading a new sample",
+            "config_version %s trading hash changed; bump config_version",
             version,
         )
 
@@ -157,6 +163,7 @@ def run_cycle(app: App, now: datetime) -> None:
         _entries(app, states, now_ms, ts, marks)
     _save_books(app)
     _poll_whales(app, states, now_ms, ts)
+    _update_levels(app, states, now_ms, ts)
     _snapshots(app, states, now_ms, ts, marks)
     _remember(app, states)
     app.ledger.commit()
@@ -352,6 +359,24 @@ def _record_filter(
     )
 
 
+def _exit_reason(app: App, book: Book, pos: Position, state: CoinState) -> str | None:
+    target = app.targets.get((book.leverage, pos.coin))
+    if target is not None and _target_hit(pos, state.asset.mark, target):
+        return "target"
+    return exit_kind(
+        pos,
+        state.asset.mark,
+        state.view.trend,
+        margin_breached(pos, state.asset.mark, state.asset.tiers),
+    )
+
+
+def _target_hit(pos: Position, mark: Decimal, target: Decimal) -> bool:
+    if pos.side == 1:
+        return mark >= target
+    return mark <= target
+
+
 def _marks(states: list[CoinState], books: dict[int, Book]) -> dict[str, Decimal]:
     marks = {state.asset.name: state.asset.mark for state in states}
     for book in books.values():
@@ -368,12 +393,7 @@ def _funding_and_exits(app: App, states: list[CoinState], now_ms: int, ts: str) 
                 continue
             _charge_funding(app, book, pos, state, now_ms, ts)
             _refresh_liq(pos, state.asset)
-            kind = exit_kind(
-                pos,
-                state.asset.mark,
-                state.view.trend,
-                margin_breached(pos, state.asset.mark, state.asset.tiers),
-            )
+            kind = _exit_reason(app, book, pos, state)
             if kind is not None:
                 _close(app, book, state, pos, kind, now_ms, ts, force=True)
 
@@ -594,6 +614,10 @@ def _one_entry(
     if plan is None:
         _action(app, leverage, state.asset.name, "skip", why, ts, now_ms)
         return
+    plan, why = _apply_level_stop(app, state, side, leverage, plan)
+    if plan is None:
+        _action(app, leverage, state.asset.name, "skip", why, ts, now_ms)
+        return
     pos = open_position(
         book,
         plan,
@@ -630,6 +654,54 @@ def _one_entry(
         s(plan.stop),
         s(plan.liq),
         s(plan.fee),
+    )
+
+
+def _apply_level_stop(
+    app: App,
+    state: CoinState,
+    side: int,
+    leverage: int,
+    plan: object,
+) -> tuple[object | None, str]:
+    if not app.cfg.levels.use_for_orders:
+        return plan, "open"
+    atr_value = state.view.atr if state.view.atr is not None else ZERO
+    buffer = atr_value * app.cfg.levels.stop_buffer_atr
+    levels = app.level_cache.latest_levels.get(state.asset.name, ())
+    built, target, why = adjusted_plan(
+        plan,  # type: ignore[arg-type]
+        side=side,
+        levels=levels,  # type: ignore[arg-type]
+        buffer=buffer,
+        sz_decimals=state.asset.sz_decimals,
+        leverage=leverage,
+        tiers=state.asset.tiers,
+        cash=app.books[leverage].cash,
+        cfg=app.cfg,
+    )
+    if built is not None and target is not None:
+        app.targets[(leverage, state.asset.name)] = target
+    return built, why
+
+
+def _update_levels(app: App, states: list[CoinState], now_ms: int, ts: str) -> None:
+    books = {state.asset.name: (state.bids, state.asks) for state in states if state.book_ok}
+    hours = {state.asset.name: state.candles for state in states}
+    record_levels(
+        app.source,
+        app.ledger,
+        app.level_cache,
+        coins=tuple(state.asset.name for state in states),
+        hour_candles=hours,
+        books=books,
+        clusters=app.clusters,
+        now_ms=now_ms,
+        ts=ts,
+        levels_cfg=app.cfg.levels,
+        version=app.cfg.config_version,
+        config_hash=app.cfg.config_hash,
+        atr_period=app.cfg.atr_period,
     )
 
 
@@ -828,6 +900,7 @@ def _liquidation_total(app: App, now_ms: int) -> tuple[Decimal, int]:
 
 
 def _poll_whales(app: App, states: list[CoinState], now_ms: int, ts: str) -> None:
+    app.clusters = {}
     if not app.cfg.whales_enabled:
         return
     _ensure_whale_queue(app, now_ms)
@@ -843,6 +916,7 @@ def _poll_whales(app: App, states: list[CoinState], now_ms: int, ts: str) -> Non
         return
     for feature in features_for(app.whales, app.cfg.universe, marks):
         cluster = s(feature.cluster_px) if feature.cluster_px is not None else ""
+        app.clusters[feature.coin] = feature.cluster_px
         mark = marks.get(feature.coin, ZERO)
         log.info(
             "whale_feature coin=%s net=%s change=%s cluster=%s cluster_notional=%s n_accounts=%s",

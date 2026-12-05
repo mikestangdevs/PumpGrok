@@ -58,7 +58,7 @@ def liq_far_enough(
     return abs(entry - liq) >= multiple * stop_dist
 
 
-def _reject_geometry(
+def build_plan(
     side: int,
     vwap: Decimal,
     qty: Decimal,
@@ -133,4 +133,4 @@ def plan_entry(
     stop = _stop(side, walked.vwap, stop_dist)
     if stop is None:
         return None, "stop_non_positive"
-    return _reject_geometry(side, walked.vwap, filled, stop, leverage, tiers, cash, cfg)
+    return build_plan(side, walked.vwap, filled, stop, leverage, tiers, cash, cfg)

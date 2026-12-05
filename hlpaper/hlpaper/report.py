@@ -28,6 +28,8 @@ def doctor_text(cfg: Settings, kill_file: Path) -> str:
         f"leverages: {levers}",
         f"starting_equity_usd: {s(cfg.starting_equity)}",
         f"kill_file: {'present' if kill_file.is_file() else 'absent'}",
+        f"levels_orders: {'on' if cfg.levels.use_for_orders else 'off'}",
+        f"hold_estimate: {cfg.levels.estimated_hold} {cfg.levels.hold_class_name}",
         "live_trading: off",
     ]
     return "\n".join(lines) + "\n"
@@ -52,6 +54,8 @@ def render_report(ledger: Ledger, cfg: Settings) -> str:
         lines.extend(_variant_section(ledger, cfg, leverage))
         lines.append("")
     lines.extend(_whale_section(ledger, cfg))
+    lines.append("")
+    lines.extend(_level_section(ledger, cfg))
     lines.append("")
     lines.append("live_trading: off")
     return "\n".join(lines) + "\n"
@@ -216,6 +220,42 @@ def _forward_samples(
         future = points[index][1]
         out.append((_bucket(d(row["net_notional"]), flat), (future - start) / start))
     return out
+
+
+def _level_section(ledger: Ledger, cfg: Settings) -> list[str]:
+    rows = ledger.query(
+        """
+        SELECT coin, timeframe, level_type, outcome, COUNT(*) AS n
+        FROM level_outcomes
+        WHERE config_version = ?
+        GROUP BY coin, timeframe, level_type, outcome
+        """,
+        (cfg.config_version,),
+    )
+    lines = [
+        "level lab (logged features; use_for_orders defaults off and does not gate entries):",
+        f"  levels_version: {cfg.levels.levels_version}",
+        f"  hold: {cfg.levels.estimated_hold} {cfg.levels.hold_class_name}",
+        f"  lookahead_bars: {cfg.levels.lookahead_bars}",
+    ]
+    if not rows:
+        lines.append(f"  no resolved outcomes; too_thin n<{cfg.levels.thin_n}")
+        return lines
+    buckets: dict[tuple[str, str, str], dict[str, int]] = {}
+    for row in rows:
+        key = (str(row["coin"]), str(row["timeframe"]), str(row["level_type"]))
+        counts = buckets.setdefault(key, {})
+        counts[str(row["outcome"])] = int(row["n"])
+    for coin, timeframe, kind in sorted(buckets):
+        counts = buckets[(coin, timeframe, kind)]
+        total = sum(counts.values())
+        bounce = Decimal(counts.get("pump", 0)) / Decimal(total)
+        broke = Decimal(counts.get("dump", 0)) / Decimal(total)
+        thin = " too_thin" if total < cfg.levels.thin_n else ""
+        lines.append(
+            f"  {coin} {timeframe} {kind}: n={total} bounce={s(bounce)} break={s(broke)}{thin}"
+        )
+    return lines
 
 
 def _bucket(net: Decimal, flat: Decimal) -> str:
