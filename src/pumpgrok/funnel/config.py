@@ -24,7 +24,15 @@ __all__ = [
     "packaged_config_path",
 ]
 
-ALLOWED_HOSTS = frozenset({"api.dexscreener.com", "api.rugcheck.xyz", "pumpportal.fun"})
+ALLOWED_HOSTS = frozenset(
+    {
+        "api.coingecko.com",
+        "api.dexscreener.com",
+        "api.rugcheck.xyz",
+        "lite-api.jup.ag",
+        "pumpportal.fun",
+    }
+)
 
 
 class FunnelConfigError(ValueError):
@@ -111,6 +119,15 @@ class FunnelConfig:
     eval_followup_seconds: tuple[int, ...]
     slippage_scales_below_usd: Decimal
     max_scaled_slippage_bps: int
+    jupiter_quote: str
+    coingecko_markets: str
+    sell_impact_max: Decimal
+    no_price_polls: int
+    holder_dump_points: Decimal
+    holder_dump_window_seconds: int
+    lab_horizons: tuple[int, ...]
+    lab_min_n: int
+    forward_marks_per_poll: int
 
 
 def packaged_config_path() -> Path:
@@ -220,6 +237,15 @@ def _build(raw: object) -> FunnelConfig:
             risk, "slippage_scales_below_usd", Decimal(0), Decimal("1000000")
         ),
         max_scaled_slippage_bps=_int(risk, "max_scaled_slippage_bps", 0, 5_000),
+        jupiter_quote=_url(sources, "jupiter_quote", scheme="https", mint_template=False),
+        coingecko_markets=_url(sources, "coingecko_markets", scheme="https", mint_template=False),
+        sell_impact_max=_dec(gates, "sell_impact_max", Decimal(0), Decimal(1)),
+        no_price_polls=_int(exits, "no_price_polls", 1, 1000),
+        holder_dump_points=_dec(exits, "holder_dump_points", Decimal(0), Decimal(100)),
+        holder_dump_window_seconds=_int(exits, "holder_dump_window_seconds", 30, 3600),
+        lab_horizons=_int_list(funnel, "lab_horizons", 60, 86_400 * 14),
+        lab_min_n=_int(funnel, "lab_min_n", 1, 10_000),
+        forward_marks_per_poll=_int(funnel, "forward_marks_per_poll", 0, 10),
     )
 
 

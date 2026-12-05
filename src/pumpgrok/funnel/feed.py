@@ -1,19 +1,25 @@
-"""Live public feed: PumpPortal, Rugcheck, and DexScreener. No API key."""
+"""Live public feed: PumpPortal, Rugcheck, DexScreener, and keyless quotes. No API key."""
 
 from __future__ import annotations
 
-from urllib.parse import urlsplit
+from dataclasses import replace
+from decimal import Decimal
+from urllib.parse import urlencode, urlsplit
 
 from pumpgrok.funnel.config import FunnelConfig
-from pumpgrok.funnel.http_json import PublicJson
+from pumpgrok.funnel.http_json import HttpResult, PublicJson
+from pumpgrok.funnel.lab import parse_market_changes
 from pumpgrok.funnel.ledger import Ledger
 from pumpgrok.funnel.market_parse import build_facts, mark_from
 from pumpgrok.funnel.migrations import MigrationBook, eval_offsets
 from pumpgrok.funnel.models import Mark, TokenFacts
 from pumpgrok.funnel.portal_stream import PortalStream
+from pumpgrok.funnel.sellability import SellQuote, parse_jupiter_quote
 from pumpgrok.replay.clock import Clock
 
 __all__ = ["LiveFeed"]
+
+_SOL = "So11111111111111111111111111111111111111112"
 
 
 class LiveFeed:
@@ -26,6 +32,9 @@ class LiveFeed:
         self._book = MigrationBook()
         self._http = PublicJson(clock, cfg.request_timeout_seconds, _intervals(cfg), self._rate)
         self._portal = PortalStream(cfg.pumpportal_ws, clock, self._book)
+        self._regime_at = -(300_000)
+        self._btc: Decimal | None = None
+        self._sol: Decimal | None = None
 
     async def start(self) -> None:
         self._portal.start()
@@ -48,6 +57,43 @@ class LiveFeed:
     def migration_ms(self, mint: str) -> int | None:
         return self._book.seen_ms(mint)
 
+    def eval_slot(self, mint: str) -> int | None:
+        offsets = eval_offsets(self._cfg.min_age_seconds, self._cfg.eval_followup_seconds)
+        return self._book.slot_seconds(mint, offsets)
+
+    def graduations_per_hour(self) -> int:
+        now_ms = int(self._clock.now() * 1000)
+        return self._book.count_since(now_ms, 3_600_000)
+
+    async def market_changes(self) -> tuple[Decimal | None, Decimal | None]:
+        now_ms = int(self._clock.now() * 1000)
+        if now_ms - self._regime_at < 300_000:
+            return self._btc, self._sol
+        query = urlencode(
+            {"vs_currency": "usd", "ids": "bitcoin,solana", "price_change_percentage": "1h"}
+        )
+        result = await self._http.get(f"{self._cfg.coingecko_markets}?{query}")
+        btc, sol = parse_market_changes(result.body if result.status == 200 else None)
+        self._btc, self._sol = btc, sol
+        self._regime_at = now_ms
+        return btc, sol
+
+    async def sell_quote(self, facts: TokenFacts) -> SellQuote:
+        """Keyless Jupiter sell of one ticket. No API key is read or sent."""
+        raw = _ticket_atoms(facts, self._cfg.ticket_usd)
+        if raw is None:
+            return SellQuote("error", None, None)
+        query = urlencode(
+            {
+                "inputMint": facts.mint,
+                "outputMint": _SOL,
+                "amount": str(raw),
+                "slippageBps": str(self._cfg.slippage_bps),
+            }
+        )
+        result = await self._http.get(f"{self._cfg.jupiter_quote}?{query}")
+        return parse_jupiter_quote(result.status, result.body)
+
     async def load(self, mint: str) -> TokenFacts | None:
         rug = await self._http.get_json(_mint_url(self._cfg.rugcheck_report, mint))
         dex = await self._http.get_json(_mint_url(self._cfg.dexscreener_token, mint))
@@ -63,20 +109,21 @@ class LiveFeed:
         )
 
     async def mark(self, mint: str, *, want_creator: bool) -> Mark | None:
-        dex = await self._http.get_json(_mint_url(self._cfg.dexscreener_token, mint))
+        dex = await self._http.get(_mint_url(self._cfg.dexscreener_token, mint))
         rug = None
         if want_creator:
             rug = await self._http.get_json(_mint_url(self._cfg.rugcheck_report, mint))
-        if dex is None and rug is None:
-            return None
-        return mark_from(
-            dex,
+        if dex.body is None and rug is None and dex.status != 200:
+            return Mark(None, None, None, None, dex_status=dex.status, pair_present=None)
+        marked = mark_from(
+            dex.body,
             rug,
             mint,
             dust_usd=self._cfg.lp_dust_usd,
             dust_share=self._cfg.lp_dust_share,
             cover_share=self._cfg.lp_cover_share,
         )
+        return replace(marked, dex_status=dex.status, pair_present=_pair_present(dex))
 
     def _rate(self, host: str, status: int, limit: str, remaining: str, retry: str) -> None:
         self._ledger.add_rate(
@@ -92,7 +139,35 @@ class LiveFeed:
 def _intervals(cfg: FunnelConfig) -> dict[str, float]:
     rug = urlsplit(cfg.rugcheck_report).hostname or ""
     dex = urlsplit(cfg.dexscreener_token).hostname or ""
-    return {rug: cfg.rugcheck_min_interval_seconds, dex: cfg.dexscreener_min_interval_seconds}
+    jup = urlsplit(cfg.jupiter_quote).hostname or ""
+    gecko = urlsplit(cfg.coingecko_markets).hostname or ""
+    return {
+        rug: cfg.rugcheck_min_interval_seconds,
+        dex: cfg.dexscreener_min_interval_seconds,
+        jup: 0.5,
+        gecko: 2.0,
+    }
+
+
+def _pair_present(obs: HttpResult) -> bool | None:
+    if obs.status != 200:
+        return None
+    if isinstance(obs.body, list):
+        return len(obs.body) > 0
+    if isinstance(obs.body, dict):
+        pairs = obs.body.get("pairs")
+        return isinstance(pairs, list) and len(pairs) > 0
+    return False
+
+
+def _ticket_atoms(facts: TokenFacts, ticket_usd: Decimal) -> int | None:
+    if facts.price_usd is None or facts.price_usd <= 0 or facts.decimals is None:
+        return None
+    raw = ticket_usd / facts.price_usd * (Decimal(10) ** facts.decimals)
+    atoms = int(raw)
+    if atoms <= 0:
+        return None
+    return atoms
 
 
 def _mint_url(template: str, mint: str) -> str:

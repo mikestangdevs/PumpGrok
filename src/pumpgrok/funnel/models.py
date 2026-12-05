@@ -47,6 +47,12 @@ class TokenFacts:
     honeypot_flagged: bool | None = None
     largest_holder_pct: Decimal | None = None
     quote_reserve_sol: Decimal | None = None
+    decimals: int | None = None
+    total_holders: int | None = None
+    insider_group_size: int | None = None
+    creator_token_count: int | None = None
+    token_flags: str = ""
+    h24_pct: Decimal | None = None
     smart_wallets_inside: int | None = None
     smart_wallets_selling: int | None = None
 
@@ -71,6 +77,9 @@ class Mark:
     sells_m5: int | None = None
     top_holder_pct: Decimal | None = None
     lp_locked_pct: Decimal | None = None
+    dex_status: int | None = None
+    pair_present: bool | None = None
+    holders: tuple[tuple[str, Decimal], ...] = ()
 
 
 @dataclass
@@ -102,6 +111,7 @@ class Position:
     entry_top_holder_pct: Decimal = Decimal(0)
     entry_lp_locked_pct: Decimal = Decimal(0)
     config_version: str = ""
+    empty_pair_streak: int = 0
 
 
 @dataclass(frozen=True)

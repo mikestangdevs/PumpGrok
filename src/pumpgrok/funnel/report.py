@@ -2,12 +2,20 @@
 
 from __future__ import annotations
 
+import sqlite3
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 
 from pumpgrok.funnel.config import FunnelConfig
 from pumpgrok.funnel.cycle import unrealized_pnl
+from pumpgrok.funnel.lab import (
+    classify_path,
+    concentration,
+    dead_money_flags,
+    group_pnl,
+    path_events,
+)
 from pumpgrok.funnel.ledger import Ledger
 from pumpgrok.funnel.models import Position
 
@@ -61,6 +69,15 @@ def render_report(cfg: FunnelConfig, *, day: str | None = None) -> str:
     lines.extend(_signal_lines(cfg.ledger_path, cfg.signal_min_calls))
     lines.append("judge calibration:")
     lines.extend(_calibration_lines(cfg.ledger_path, cfg.judge_enabled))
+    lines.append("concentration:")
+    lines.extend(_concentration_lines(scoped))
+    lines.append("pnl by exit reason:")
+    lines.extend(_grouped_lines([(pos.last_reason, pos.realized_pnl_usd) for pos in scoped]))
+    lines.append("pnl by utc hour:")
+    hours = [(pos.closed_ts[11:13] or "?", pos.realized_pnl_usd) for pos in scoped]
+    lines.extend(_grouped_lines(hours))
+    lines.append("lab:")
+    lines.extend(_lab_lines(cfg))
     lines.append("rate limit observations:")
     rates = ledger_rates(cfg.ledger_path)
     if not rates:
@@ -162,6 +179,124 @@ def _mean(values: list[Decimal]) -> Decimal:
     if not values:
         return Decimal(0)
     return sum(values, start=Decimal(0)) / Decimal(len(values))
+
+
+def _concentration_lines(closed: list[Position]) -> list[str]:
+    stats = concentration([pos.realized_pnl_usd for pos in closed])
+    if stats["n"] == 0:
+        return ["  (no closed positions)"]
+    lines = [
+        f"  expectancy usd: {_fmt_maybe(stats['expectancy'])}",
+        f"  expectancy without best usd: {_fmt_maybe(stats['without_best'])}",
+        f"  expectancy without best 3 usd: {_fmt_maybe(stats['without_best_3'])}",
+        f"  best trade share of net: {_fmt_maybe(stats['best_share'])}",
+        f"  median pnl usd: {_fmt_maybe(stats['median'])}",
+    ]
+    if stats["flag_best"] or stats["flag_best_3"]:
+        lines.append("  flag: expectancy positive only because of the top trades")
+    return lines
+
+
+def _grouped_lines(pairs: list[tuple[str, Decimal]]) -> list[str]:
+    grouped = group_pnl(pairs)
+    if not grouped:
+        return ["  (none)"]
+    return [f"  {label} n={count} pnl={_fmt(total)}" for label, count, total in grouped]
+
+
+def _lab_lines(cfg: FunnelConfig) -> list[str]:
+    if not cfg.ledger_path.is_file():
+        return ["  (none)"]
+    ledger = Ledger.read(cfg.ledger_path, config_version=cfg.config_version)
+    try:
+        rows = ledger.lab_rows()
+        marks = ledger.forward_rows()
+    finally:
+        ledger.close()
+    if not rows:
+        return ["  (none)"]
+    by_eval: dict[tuple[str, int], list[tuple[int, Decimal]]] = {}
+    scheduled = 0
+    filled = 0
+    for mark in marks:
+        scheduled += 1
+        text = str(mark["price_usd"])
+        if not text:
+            continue
+        filled += 1
+        key = (str(mark["mint"]), int(mark["eval_ms"]))
+        by_eval.setdefault(key, []).append((int(mark["horizon_s"]), Decimal(text)))
+    lines = [f"  observations: {len(rows)} forward_scheduled: {scheduled} forward_filled: {filled}"]
+    lines.extend(_rule_lines(rows, by_eval, cfg.lab_min_n))
+    dips = tp = dead3 = dead6 = 0
+    for row in rows:
+        entry = Decimal(str(row["price_usd"])) if str(row["price_usd"]) else None
+        path = by_eval.get((str(row["mint"]), int(row["epoch_ms"])), [])
+        dip, even = path_events(entry, path)
+        dips += int(dip)
+        tp += int(even)
+        price_3h = _horizon_price(path, 10800)
+        price_6h = _horizon_price(path, 21600)
+        early, late = dead_money_flags(entry, price_3h, price_6h)
+        dead3 += int(early)
+        dead6 += int(late)
+    lines.append(
+        f"  what-if dip_entry={dips} breakeven_after_tp1={tp} "
+        f"dead_money_3h={dead3} dead_money_6h={dead6}"
+    )
+    return lines
+
+
+def _rule_lines(
+    rows: list[sqlite3.Row],
+    by_eval: dict[tuple[str, int], list[tuple[int, Decimal]]],
+    minimum: int,
+) -> list[str]:
+    rules: dict[str, list[str]] = {}
+    for row in rows:
+        outcome = _outcome(row, by_eval)
+        for name in str(row["reasons"]).split(";"):
+            if name:
+                rules.setdefault(name, []).append(outcome)
+        if str(row["holders_growth"]).startswith("-"):
+            rules.setdefault("holders_growth_negative", []).append(outcome)
+        if int(row["clone_name"]):
+            rules.setdefault("clone_name", []).append(outcome)
+        largest = str(row["largest_holder_pct"])
+        if largest and Decimal(largest) > 8:
+            rules.setdefault("largest_holder_over_8", []).append(outcome)
+        insider = str(row["insider_network_pct"])
+        group = str(row["insider_group_size"])
+        if insider and group and Decimal(insider) > 15 and int(group) >= 5:
+            rules.setdefault("insider_cluster", []).append(outcome)
+    lines: list[str] = []
+    for name, outcomes in sorted(rules.items()):
+        n = len(outcomes)
+        losers = sum(1 for item in outcomes if item == "loser")
+        winners = sum(1 for item in outcomes if item == "winner")
+        thin = " too_thin" if n < minimum else ""
+        lines.append(f"  {name} n={n} losers_avoided={losers} winners_missed={winners}{thin}")
+    return lines
+
+
+def _outcome(row: sqlite3.Row, by_eval: dict[tuple[str, int], list[tuple[int, Decimal]]]) -> str:
+    price = str(row["price_usd"])
+    entry = Decimal(price) if price else None
+    path = by_eval.get((str(row["mint"]), int(row["epoch_ms"])), [])
+    return classify_path(entry, path)
+
+
+def _horizon_price(path: list[tuple[int, Decimal]], horizon: int) -> Decimal | None:
+    for stamp, price in path:
+        if stamp == horizon:
+            return price
+    return None
+
+
+def _fmt_maybe(value: object) -> str:
+    if not isinstance(value, Decimal):
+        return "n/a"
+    return _fmt(value)
 
 
 def _fmt(value: Decimal) -> str:

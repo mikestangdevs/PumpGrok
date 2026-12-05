@@ -11,6 +11,7 @@ from pumpgrok.funnel.config import FunnelConfig
 from pumpgrok.funnel.cycle import (
     add_tranche,
     apply_exit,
+    book_at_zero,
     consider_mark,
     judge,
     open_position,
@@ -19,8 +20,10 @@ from pumpgrok.funnel.cycle import (
 from pumpgrok.funnel.gates import evaluate_gates
 from pumpgrok.funnel.judge import current_judge, realized_flags
 from pumpgrok.funnel.kill import kill_switch_engaged
+from pumpgrok.funnel.lab import is_clone, normalize_name
 from pumpgrok.funnel.ledger import Ledger
 from pumpgrok.funnel.models import Judgement, Mark, PollStats, Position, TokenFacts
+from pumpgrok.funnel.sellability import SellQuote, TokenFlags, decide_sellability
 from pumpgrok.funnel.signal_log import record_signal_calls, update_signal_outcomes
 from pumpgrok.funnel.signals import SignalSource
 from pumpgrok.funnel.smart_wallets import SmartWalletBook, current_wallet_book
@@ -90,14 +93,25 @@ async def run_once(
     positions = ledger.open_positions()
     halted = _halted(ledger, positions, cfg, ts[:10])
     discovered = await feed.poll_mints()
+    btc_1h, sol_1h = await _regime(feed)
     judgements, evaluated = await _evaluate(
-        feed, ledger, cfg, signal, discovered, positions=positions, ts=ts, now_ms=now_ms
+        feed,
+        ledger,
+        cfg,
+        signal,
+        discovered,
+        positions=positions,
+        ts=ts,
+        now_ms=now_ms,
+        btc_1h=btc_1h,
+        sol_1h=sol_1h,
     )
     opened = _allocate(
         judgements, positions, ledger, cfg, ts=ts, now_ms=now_ms, kill=kill, halted=halted
     )
     _store_judgements(ledger, judgements, ts, now_ms)
     await _advance_stages(feed, ledger, cfg, ts=ts, now_ms=now_ms)
+    await _fill_forward(feed, ledger, cfg, ts=ts, now_ms=now_ms)
     await update_signal_outcomes(
         feed, ledger, cfg, judgements, ledger.open_positions(), ts=ts, now_ms=now_ms
     )
@@ -132,11 +146,23 @@ async def _exit_open(
             if not kill:
                 ledger.add_note(ts, f"mark_missing {pos.mint}")
                 continue
+        if mark.dex_status == 200 and mark.pair_present is False:
+            pos.empty_pair_streak += 1
+        elif mark.pair_present is True:
+            pos.empty_pair_streak = 0
+        _shadow_holders(ledger, pos.mint, mark, cfg, now_ms=now_ms, ts=ts)
+        if pos.empty_pair_streak >= cfg.no_price_polls and not kill:
+            trade = book_at_zero(pos, ts=ts, epoch_ms=now_ms)
+            ledger.add_trade(trade)
+            ledger.save_position(pos)
+            closed += 1
+            continue
         order = consider_mark(pos, mark, cfg, now_ms, kill=kill)
         if order is None:
             ledger.save_position(pos)
             continue
         trade = apply_exit(pos, order, cfg, ts=ts, epoch_ms=now_ms)
+        await _log_exit_quote(feed, ledger, pos, ts)
         ledger.add_trade(trade)
         ledger.save_position(pos)
         if pos.status == "closed" and trade.pnl_usd is not None:
@@ -155,6 +181,8 @@ async def _evaluate(
     positions: list[Position],
     ts: str,
     now_ms: int,
+    btc_1h: Decimal | None,
+    sol_1h: Decimal | None,
 ) -> tuple[list[Judgement], int]:
     open_mints = {pos.mint for pos in positions}
     judgements: list[Judgement] = []
@@ -164,12 +192,28 @@ async def _evaluate(
             continue
         facts = await feed.load(mint)
         evaluated += 1
+        slot = _eval_slot(feed, mint)
         _ack_migration(feed, mint)
         if facts is None:
             _record_fetch_failure(ledger, mint, ts, now_ms)
             continue
         facts = _with_migration_age(feed, facts, now_ms)
-        judgements.append(_one_judgement(facts, cfg, signal, ledger, ts=ts, now_ms=now_ms))
+        item = _one_judgement(facts, cfg, signal, ledger, ts=ts, now_ms=now_ms)
+        if item.passed:
+            item = await _sell_check(feed, item, cfg, ledger, ts)
+        _write_lab(
+            feed,
+            ledger,
+            cfg,
+            item,
+            facts,
+            ts=ts,
+            now_ms=now_ms,
+            btc_1h=btc_1h,
+            sol_1h=sol_1h,
+            eval_slot=slot,
+        )
+        judgements.append(item)
     return judgements, evaluated
 
 
@@ -194,6 +238,18 @@ def _migration_ms(feed: FunnelFeed, mint: str) -> int | None:
         return None
     found = look(mint)
     return found if isinstance(found, int) else None
+
+
+async def _regime(feed: FunnelFeed) -> tuple[Decimal | None, Decimal | None]:
+    fn = getattr(feed, "market_changes", None)
+    if not callable(fn):
+        return None, None
+    found = await fn()
+    if not isinstance(found, tuple) or len(found) != 2:
+        return None, None
+    btc = found[0] if isinstance(found[0], Decimal) else None
+    sol = found[1] if isinstance(found[1], Decimal) else None
+    return btc, sol
 
 
 def _one_judgement(
@@ -225,6 +281,145 @@ def _one_judgement(
         item.weight += book.weight(facts.mint)
         _log_judge(cfg, facts.mint, ledger, ts, now_ms)
     return item
+
+
+async def _sell_check(
+    feed: FunnelFeed,
+    item: Judgement,
+    cfg: FunnelConfig,
+    ledger: Ledger,
+    ts: str,
+) -> Judgement:
+    quote_fn = getattr(feed, "sell_quote", None)
+    if not callable(quote_fn):
+        return item
+    quote = await quote_fn(item.facts)
+    if not isinstance(quote, SellQuote):
+        quote = SellQuote("error", None, None)
+    flags = TokenFlags(
+        transfer_fee="fee" in item.facts.token_flags,
+        transfer_hook="hook" in item.facts.token_flags,
+        permanent_delegate="delegate" in item.facts.token_flags,
+        default_frozen="frozen" in item.facts.token_flags,
+        raw=item.facts.token_flags,
+    )
+    ok, reason = decide_sellability(quote, flags, impact_max=cfg.sell_impact_max)
+    slip = "" if quote.implied_slip_bps is None else str(quote.implied_slip_bps)
+    ledger.add_note(ts, f"quote_slip_entry {item.facts.mint} status={quote.status} bps={slip}")
+    if not ok:
+        item.passed = False
+        item.weight = None
+        item.reasons = (*item.reasons, reason)
+    return item
+
+
+def _write_lab(
+    feed: FunnelFeed,
+    ledger: Ledger,
+    cfg: FunnelConfig,
+    item: Judgement,
+    facts: TokenFacts,
+    *,
+    ts: str,
+    now_ms: int,
+    btc_1h: Decimal | None,
+    sol_1h: Decimal | None,
+    eval_slot: int | None,
+) -> None:
+    previous = ledger.previous_holders(facts.mint)
+    growth = None
+    if previous and facts.total_holders is not None and previous > 0:
+        growth = Decimal(facts.total_holders) / Decimal(previous) - 1
+    name = normalize_name(facts.symbol)
+    runup = facts.runup_pct if facts.runup_pct is not None else Decimal(0)
+    if facts.h24_pct is not None and facts.h24_pct > runup:
+        runup = facts.h24_pct
+    grads = _graduations(feed)
+    ledger.add_lab(
+        mint=facts.mint,
+        symbol=facts.symbol,
+        ts=ts,
+        epoch_ms=now_ms,
+        passed=item.passed,
+        reasons=item.reasons,
+        price=facts.price_usd,
+        total_holders=facts.total_holders,
+        holders_growth=growth,
+        largest_holder_pct=facts.largest_holder_pct,
+        insider_group_size=facts.insider_group_size,
+        insider_network_pct=facts.insider_network_pct,
+        creator_token_count=facts.creator_token_count,
+        token_flags=facts.token_flags,
+        clone_name=is_clone(name, ledger.prior_runners()),
+        btc_1h=btc_1h,
+        sol_1h=sol_1h,
+        graduations=grads,
+        eval_slot=eval_slot,
+        runup_pct=runup,
+        normalized_name=name,
+    )
+    ledger.schedule_forward(facts.mint, now_ms, cfg.lab_horizons)
+
+
+def _graduations(feed: FunnelFeed) -> int | None:
+    count = getattr(feed, "graduations_per_hour", None)
+    if not callable(count):
+        return None
+    value = count()
+    return value if isinstance(value, int) else None
+
+
+def _eval_slot(feed: FunnelFeed, mint: str) -> int | None:
+    look = getattr(feed, "eval_slot", None)
+    if not callable(look):
+        return None
+    value = look(mint)
+    return value if isinstance(value, int) else None
+
+
+def _shadow_holders(
+    ledger: Ledger,
+    mint: str,
+    mark: Mark,
+    cfg: FunnelConfig,
+    *,
+    now_ms: int,
+    ts: str,
+) -> None:
+    window = cfg.holder_dump_window_seconds * 1000
+    for address, pct in mark.holders:
+        prior = ledger.holder_drop(mint, address, now_ms, window)
+        if prior is not None and prior - pct >= cfg.holder_dump_points:
+            drop = prior - pct
+            ledger.add_note(ts, f"would_fire holder_dump {mint} {address} drop={drop}")
+        ledger.add_holder_sample(mint, address, pct, now_ms)
+
+
+async def _fill_forward(
+    feed: FunnelFeed, ledger: Ledger, cfg: FunnelConfig, *, ts: str, now_ms: int
+) -> None:
+    price_fn = getattr(feed, "mark", None)
+    if not callable(price_fn):
+        return
+    for row_id, mint in ledger.due_forward(now_ms, cfg.forward_marks_per_poll):
+        mark = await price_fn(mint, want_creator=False)
+        if isinstance(mark, Mark) and mark.price_usd is not None and mark.price_usd > 0:
+            ledger.fill_forward(row_id, mark.price_usd, ts)
+
+
+async def _log_exit_quote(feed: FunnelFeed, ledger: Ledger, pos: Position, ts: str) -> None:
+    quote_fn = getattr(feed, "sell_quote", None)
+    load = getattr(feed, "load", None)
+    if not callable(quote_fn) or not callable(load):
+        return
+    facts = await load(pos.mint)
+    if not isinstance(facts, TokenFacts):
+        return
+    quote = await quote_fn(facts)
+    if not isinstance(quote, SellQuote):
+        return
+    slip = "" if quote.implied_slip_bps is None else str(quote.implied_slip_bps)
+    ledger.add_note(ts, f"quote_slip_exit {pos.mint} status={quote.status} bps={slip}")
 
 
 def _age_seconds(facts: TokenFacts, now_ms: int) -> int | None:

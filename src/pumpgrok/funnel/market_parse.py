@@ -6,6 +6,7 @@ from decimal import Decimal
 
 from pumpgrok.funnel.models import Mark, TokenFacts
 from pumpgrok.funnel.numbers import clean_symbol, parse_decimal
+from pumpgrok.funnel.sellability import read_token_flags
 
 __all__ = ["build_facts", "mark_from"]
 
@@ -66,6 +67,12 @@ def build_facts(
         honeypot_flagged=_honeypot_flag(_list(_get(rug_row, "risks"))),
         largest_holder_pct=_largest_holder(holders, known, _pool_ids(markets)),
         quote_reserve_sol=quote_sol,
+        decimals=_decimals(rug_row),
+        total_holders=_count_value(_get(rug_row, "totalHolders")),
+        insider_group_size=_group_size(rug_row.get("insiderNetworks") if rug_row else None),
+        creator_token_count=_creator_count(rug_row.get("creatorTokens") if rug_row else None),
+        token_flags=_flag_text(rug_row),
+        h24_pct=_h24(dex, mint),
     )
 
 
@@ -104,6 +111,7 @@ def mark_from(
         sells_m5=sells,
         top_holder_pct=_largest_holder(holders, known, _pool_ids(markets)),
         lp_locked_pct=_material_lock(_pools(markets), dust_usd, dust_share, cover_share),
+        holders=_holder_pairs(holders, known, _pool_ids(markets)),
     )
 
 
@@ -192,6 +200,86 @@ def _lp_kind(markets: list[object] | None) -> str:
     if any(kind and kind != _CURVE for kind in kinds):
         return "amm"
     return "missing"
+
+
+def _decimals(rug_row: dict[str, object] | None) -> int | None:
+    token = _dict(_get(rug_row, "token"))
+    value = _get(token, "decimals")
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value
+
+
+def _count_value(value: object) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value
+
+
+def _group_size(raw: object) -> int | None:
+    if raw is None or not isinstance(raw, list):
+        return None
+    sizes = [
+        item.get("size")
+        for item in raw
+        if isinstance(item, dict) and isinstance(item.get("size"), int)
+    ]
+    if not sizes:
+        return 0
+    return max(size for size in sizes if isinstance(size, int))
+
+
+def _creator_count(raw: object) -> int | None:
+    if isinstance(raw, bool):
+        return None
+    if isinstance(raw, int):
+        return raw
+    if isinstance(raw, list):
+        return len(raw)
+    return None
+
+
+def _flag_text(rug_row: dict[str, object] | None) -> str:
+    if rug_row is None:
+        return ""
+    flags = read_token_flags(rug_row.get("token_extensions"), rug_row.get("transferFee"))
+    return flags.raw
+
+
+def _h24(payload: object, mint: str) -> Decimal | None:
+    best = _deepest(payload, mint)
+    if best is None:
+        return None
+    change = _dict(best.get("priceChange"))
+    if change is None:
+        return None
+    return parse_decimal(change.get("h24"))
+
+
+def _holder_pairs(
+    holders: list[object] | None,
+    known: dict[str, object] | None,
+    pool_ids: set[str],
+) -> tuple[tuple[str, Decimal], ...]:
+    if holders is None:
+        return ()
+    excluded = set(pool_ids)
+    excluded.update(_labeled_pools(known))
+    found: list[tuple[str, Decimal]] = []
+    for row in holders:
+        holder = _dict(row)
+        if holder is None:
+            continue
+        addr = _text(holder.get("address")) or ""
+        owner = _text(holder.get("owner")) or ""
+        if not addr or addr in excluded or owner in excluded:
+            continue
+        pct = parse_decimal(holder.get("pct"))
+        if pct is None:
+            continue
+        found.append((addr, pct))
+    found.sort(key=lambda item: item[1], reverse=True)
+    return tuple(found[:10])
 
 
 def _pools(

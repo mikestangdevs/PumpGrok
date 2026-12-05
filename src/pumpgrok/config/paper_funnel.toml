@@ -4,7 +4,7 @@
 [funnel]
 ledger_path = "var/paper_funnel.sqlite"
 kill_switch_file = "var/desk/KILLSWITCH"
-config_version = "2026-12-05-filters"
+config_version = "2026-12-05-paper"
 poll_seconds = 15
 max_evaluations_per_poll = 3
 reevaluate_seconds = 600
@@ -15,6 +15,10 @@ scout_interval_seconds = 300
 scout_max_mints = 10
 # Seconds after a migrate event, in addition to min_age_seconds.
 eval_followup_seconds = [1200, 2400]
+# Lab marks after each evaluation. 3h is only for the dead-money what-if.
+lab_horizons = [3600, 10800, 21600, 86400]
+lab_min_n = 30
+forward_marks_per_poll = 2
 
 [sources]
 pumpportal_ws = "wss://pumpportal.fun/api/data"
@@ -23,6 +27,8 @@ rugcheck_report = "https://api.rugcheck.xyz/v1/tokens/{mint}/report"
 dexscreener_profiles = "https://api.dexscreener.com/token-profiles/latest/v1"
 dexscreener_boosts = "https://api.dexscreener.com/token-boosts/latest/v1"
 dexscreener_token = "https://api.dexscreener.com/tokens/v1/solana/{mint}"
+jupiter_quote = "https://lite-api.jup.ag/swap/v1/quote"
+coingecko_markets = "https://api.coingecko.com/api/v3/coins/markets"
 rugcheck_min_interval_seconds = "0.5"
 dexscreener_min_interval_seconds = "0.25"
 
@@ -51,6 +57,8 @@ honeypot_min_buys_h1 = 20
 # Rugcheck danger rows (for example a creator with a rug history) reject the mint.
 reject_danger_risks = true
 reject_honeypot_risk = true
+# Jupiter priceImpactPct is a ratio. 0.10 rejects a sell quote worse than 10 percent.
+sell_impact_max = "0.10"
 
 [risk]
 ticket_usd = "25"
@@ -78,6 +86,11 @@ dev_sell_drop_pct_points = "0"
 dev_abort_holder_pct = "25"
 whale_dump_pct_points = "5"
 panic_sell_multiple = "3"
+# Twelve DexScreener 200s with no pair. HTTP errors do not count.
+no_price_polls = 12
+# Logged only. A top holder falling this many points inside the window does not sell.
+holder_dump_points = "8"
+holder_dump_window_seconds = 300
 
 [[exits.take_profit]]
 gain_pct = "0.50"

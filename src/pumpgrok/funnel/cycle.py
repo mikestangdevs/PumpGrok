@@ -175,6 +175,34 @@ def apply_exit(
     )
 
 
+def book_at_zero(pos: Position, *, ts: str, epoch_ms: int) -> Trade:
+    """Close the remainder at a zero fill. The loss is the remaining cost."""
+    tokens = pos.tokens_remaining
+    loss = pos.cost_usd_remaining
+    pos.tokens_remaining = Decimal(0)
+    pos.cost_usd_remaining = Decimal(0)
+    pos.realized_pnl_usd -= loss
+    pos.last_price = Decimal(0)
+    pos.last_reason = "no_price"
+    pos.status = "closed"
+    pos.closed_ts = ts
+    return Trade(
+        position_id=pos.position_id,
+        mint=pos.mint,
+        symbol=pos.symbol,
+        side="sell",
+        ts=ts,
+        epoch_ms=epoch_ms,
+        size_usd=Decimal(0),
+        fill_price=Decimal(0),
+        token_amount=tokens,
+        fee_usd=Decimal(0),
+        slippage_usd=Decimal(0),
+        pnl_usd=-loss,
+        reason="no_price",
+    )
+
+
 def unrealized_pnl(pos: Position, cfg: FunnelConfig) -> Decimal:
     """Mark-to-market pnl of the remainder, using the last price and the fee model."""
     if pos.tokens_remaining <= 0 or pos.last_price <= 0:

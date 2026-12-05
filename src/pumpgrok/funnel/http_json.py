@@ -6,6 +6,7 @@ import json
 import logging
 from collections import deque
 from collections.abc import Callable
+from dataclasses import dataclass
 from decimal import Decimal
 from urllib.parse import urlsplit
 
@@ -13,7 +14,7 @@ import httpx
 
 from pumpgrok.replay.clock import Clock
 
-__all__ = ["MintQueues", "PublicJson", "valid_pump_mint"]
+__all__ = ["HttpResult", "MintQueues", "PublicJson", "valid_pump_mint"]
 
 log = logging.getLogger("pumpgrok.funnel")
 
@@ -26,6 +27,14 @@ def valid_pump_mint(mint: str) -> bool:
     if not 32 <= len(mint) <= 44:
         return False
     return all(char in _ALPHABET for char in mint)
+
+
+@dataclass(frozen=True)
+class HttpResult:
+    """status 0 means the request did not complete. body is set only for HTTP 200."""
+
+    status: int
+    body: object | None
 
 
 class MintQueues:
@@ -98,6 +107,10 @@ class PublicJson:
         await self._client.aclose()
 
     async def get_json(self, url: str) -> object | None:
+        result = await self.get(url)
+        return result.body
+
+    async def get(self, url: str) -> HttpResult:
         host = urlsplit(url).hostname or ""
         await self._pace(host)
         status = 0
@@ -118,7 +131,7 @@ class PublicJson:
             body = None
         finally:
             self._on_status(host, status, limit, remaining, retry)
-        return body
+        return HttpResult(status, body if status == 200 else None)
 
     async def _pace(self, host: str) -> None:
         gap = self._intervals.get(host, 0.0)

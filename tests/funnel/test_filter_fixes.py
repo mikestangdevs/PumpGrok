@@ -266,7 +266,7 @@ def test_report_does_not_pool_an_older_config_version(tmp_path: Path) -> None:
     )
     current.close()
     text = render_report(replace(cfg, ledger_path=path))
-    assert "config version: 2026-12-05-filters" in text
+    assert "config version: 2026-12-05-paper" in text
     assert "stale_gate" not in text
     assert "quote_reserve" in text
     assert "promotion clock starts at the first row of this config version" in text

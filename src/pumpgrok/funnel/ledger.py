@@ -216,6 +216,49 @@ CREATE TABLE IF NOT EXISTS judge_notes (
   realized_organic TEXT NOT NULL,
   config_version TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS lab_observations (
+  id INTEGER PRIMARY KEY,
+  mint TEXT NOT NULL,
+  symbol TEXT NOT NULL,
+  ts TEXT NOT NULL,
+  epoch_ms INTEGER NOT NULL,
+  passed INTEGER NOT NULL,
+  reasons TEXT NOT NULL,
+  price_usd TEXT NOT NULL,
+  total_holders TEXT NOT NULL,
+  holders_growth TEXT NOT NULL,
+  largest_holder_pct TEXT NOT NULL,
+  insider_group_size TEXT NOT NULL,
+  insider_network_pct TEXT NOT NULL,
+  creator_token_count TEXT NOT NULL,
+  token_flags TEXT NOT NULL,
+  clone_name INTEGER NOT NULL,
+  btc_1h TEXT NOT NULL,
+  sol_1h TEXT NOT NULL,
+  graduations_per_hour TEXT NOT NULL,
+  eval_slot TEXT NOT NULL,
+  runup_pct TEXT NOT NULL,
+  normalized_name TEXT NOT NULL,
+  config_version TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS forward_marks (
+  id INTEGER PRIMARY KEY,
+  mint TEXT NOT NULL,
+  eval_ms INTEGER NOT NULL,
+  horizon_s INTEGER NOT NULL,
+  due_ms INTEGER NOT NULL,
+  price_usd TEXT NOT NULL,
+  ts TEXT NOT NULL,
+  config_version TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS holder_samples (
+  id INTEGER PRIMARY KEY,
+  mint TEXT NOT NULL,
+  address TEXT NOT NULL,
+  pct TEXT NOT NULL,
+  epoch_ms INTEGER NOT NULL,
+  config_version TEXT NOT NULL DEFAULT ''
+);
 """
 
 
@@ -259,6 +302,11 @@ class Ledger:
         ):
             self._add_text(table, "config_version")
         self._add_text("evaluations", "insider_network_pct")
+        cols = {str(row[1]) for row in self._conn().execute("PRAGMA table_info(positions)")}
+        if "empty_pair_streak" not in cols:
+            self._conn().execute(
+                "ALTER TABLE positions ADD COLUMN empty_pair_streak INTEGER NOT NULL DEFAULT 0"
+            )
 
     def _add_text(self, table: str, column: str) -> None:
         cols = {str(row[1]) for row in self._conn().execute(f"PRAGMA table_info({table})")}
@@ -296,9 +344,9 @@ class Ledger:
               tokens_original, tokens_remaining, cost_usd_original, cost_usd_remaining,
               entry_price, entry_liquidity_usd, last_price, peak_price, creator,
               creator_pct_entry, creator_pct_now, creator_checked_ms, realized_pnl_usd,
-              last_reason, stages_done, entry_top_holder_pct, entry_lp_locked_pct,
-              config_version
-            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+              last_reason, stages_done, entry_top_holder_pct,               entry_lp_locked_pct,
+              config_version, empty_pair_streak
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             ON CONFLICT(position_id) DO UPDATE SET
               status=excluded.status, closed_ts=excluded.closed_ts,
               tokens_original=excluded.tokens_original,
@@ -310,7 +358,8 @@ class Ledger:
               creator_pct_now=excluded.creator_pct_now,
               creator_checked_ms=excluded.creator_checked_ms,
               realized_pnl_usd=excluded.realized_pnl_usd, last_reason=excluded.last_reason,
-              stages_done=excluded.stages_done
+              stages_done=excluded.stages_done,
+              empty_pair_streak=excluded.empty_pair_streak
             """,
             _position_row(pos),
         )
@@ -720,6 +769,166 @@ class Ledger:
             )
         return [_caller_stat(caller, items) for caller, items in sorted(buckets.items())]
 
+    def add_lab(
+        self,
+        *,
+        mint: str,
+        symbol: str,
+        ts: str,
+        epoch_ms: int,
+        passed: bool,
+        reasons: tuple[str, ...],
+        price: Decimal | None,
+        total_holders: int | None,
+        holders_growth: Decimal | None,
+        largest_holder_pct: Decimal | None,
+        insider_group_size: int | None,
+        insider_network_pct: Decimal | None,
+        creator_token_count: int | None,
+        token_flags: str,
+        clone_name: bool,
+        btc_1h: Decimal | None,
+        sol_1h: Decimal | None,
+        graduations: int | None,
+        eval_slot: int | None,
+        runup_pct: Decimal | None,
+        normalized_name: str,
+    ) -> None:
+        self._conn().execute(
+            """
+            INSERT INTO lab_observations (
+              mint, symbol, ts, epoch_ms, passed, reasons, price_usd, total_holders,
+              holders_growth, largest_holder_pct, insider_group_size, insider_network_pct,
+              creator_token_count, token_flags, clone_name, btc_1h, sol_1h,
+              graduations_per_hour, eval_slot, runup_pct, normalized_name, config_version
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            """,
+            (
+                mint,
+                symbol,
+                ts,
+                epoch_ms,
+                1 if passed else 0,
+                ";".join(reasons),
+                _opt(price),
+                "" if total_holders is None else str(total_holders),
+                _opt(holders_growth),
+                _opt(largest_holder_pct),
+                "" if insider_group_size is None else str(insider_group_size),
+                _opt(insider_network_pct),
+                "" if creator_token_count is None else str(creator_token_count),
+                token_flags,
+                1 if clone_name else 0,
+                _opt(btc_1h),
+                _opt(sol_1h),
+                "" if graduations is None else str(graduations),
+                "" if eval_slot is None else str(eval_slot),
+                _opt(runup_pct),
+                normalized_name,
+                self.config_version,
+            ),
+        )
+        self._conn().commit()
+
+    def schedule_forward(self, mint: str, eval_ms: int, horizons: tuple[int, ...]) -> None:
+        for horizon in horizons:
+            self._conn().execute(
+                """
+                INSERT INTO forward_marks (
+                  mint, eval_ms, horizon_s, due_ms, price_usd, ts, config_version
+                ) VALUES (?,?,?,?,?,?,?)
+                """,
+                (mint, eval_ms, horizon, eval_ms + horizon * 1000, "", "", self.config_version),
+            )
+        self._conn().commit()
+
+    def due_forward(self, now_ms: int, limit: int) -> list[tuple[int, str]]:
+        rows = self._conn().execute(
+            """
+            SELECT id, mint FROM forward_marks
+            WHERE due_ms <= ? AND price_usd = '' AND config_version = ?
+            ORDER BY due_ms LIMIT ?
+            """,
+            (now_ms, self.config_version, limit),
+        )
+        return [(int(row["id"]), str(row["mint"])) for row in rows]
+
+    def fill_forward(self, row_id: int, price: Decimal, ts: str) -> None:
+        self._conn().execute(
+            "UPDATE forward_marks SET price_usd = ?, ts = ? WHERE id = ?",
+            (_text(price), ts, row_id),
+        )
+        self._conn().commit()
+
+    def lab_rows(self) -> list[sqlite3.Row]:
+        rows = self._conn().execute(
+            "SELECT * FROM lab_observations WHERE config_version = ? ORDER BY epoch_ms",
+            (self.config_version,),
+        )
+        return list(rows)
+
+    def forward_rows(self) -> list[sqlite3.Row]:
+        rows = self._conn().execute(
+            "SELECT * FROM forward_marks WHERE config_version = ? ORDER BY eval_ms, horizon_s",
+            (self.config_version,),
+        )
+        return list(rows)
+
+    def prior_runners(self) -> list[tuple[str, Decimal]]:
+        rows = self._conn().execute(
+            """
+            SELECT normalized_name, runup_pct FROM lab_observations
+            WHERE config_version = ? AND runup_pct != ''
+            """,
+            (self.config_version,),
+        )
+        found: list[tuple[str, Decimal]] = []
+        for row in rows:
+            found.append((str(row["normalized_name"]), Decimal(str(row["runup_pct"]))))
+        return found
+
+    def previous_holders(self, mint: str) -> int | None:
+        row = (
+            self._conn()
+            .execute(
+                """
+            SELECT total_holders FROM lab_observations
+            WHERE mint = ? AND config_version = ? AND total_holders != ''
+            ORDER BY epoch_ms DESC LIMIT 1
+            """,
+                (mint, self.config_version),
+            )
+            .fetchone()
+        )
+        if row is None:
+            return None
+        return int(row["total_holders"])
+
+    def add_holder_sample(self, mint: str, address: str, pct: Decimal, epoch_ms: int) -> None:
+        self._conn().execute(
+            """
+            INSERT INTO holder_samples (mint, address, pct, epoch_ms, config_version)
+            VALUES (?,?,?,?,?)
+            """,
+            (mint, address, _text(pct), epoch_ms, self.config_version),
+        )
+        self._conn().commit()
+
+    def holder_drop(self, mint: str, address: str, now_ms: int, window_ms: int) -> Decimal | None:
+        """Largest drop versus a sample of this holder inside the window, in percentage points."""
+        rows = self._conn().execute(
+            """
+            SELECT pct FROM holder_samples
+            WHERE mint = ? AND address = ? AND epoch_ms >= ? AND epoch_ms < ?
+              AND config_version = ?
+            """,
+            (mint, address, now_ms - window_ms, now_ms, self.config_version),
+        )
+        pcts = [Decimal(str(row["pct"])) for row in rows]
+        if not pcts:
+            return None
+        return max(pcts)
+
     def _conn(self) -> sqlite3.Connection:
         if self._db is None:
             raise RuntimeError("ledger is closed")
@@ -812,6 +1021,7 @@ def _position_row(pos: Position) -> tuple[object, ...]:
         _text(pos.entry_top_holder_pct),
         _text(pos.entry_lp_locked_pct),
         pos.config_version,
+        pos.empty_pair_streak,
     )
 
 
@@ -842,4 +1052,7 @@ def _position(row: sqlite3.Row) -> Position:
         entry_top_holder_pct=_optional_dec(row, "entry_top_holder_pct"),
         entry_lp_locked_pct=_optional_dec(row, "entry_lp_locked_pct"),
         config_version=str(row["config_version"]) if "config_version" in set(row.keys()) else "",
+        empty_pair_streak=(
+            int(row["empty_pair_streak"]) if "empty_pair_streak" in set(row.keys()) else 0
+        ),
     )

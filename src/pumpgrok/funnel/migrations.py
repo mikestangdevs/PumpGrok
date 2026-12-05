@@ -46,6 +46,17 @@ class MigrationBook:
     def pending(self) -> int:
         return sum(1 for mint, slot in self._slot.items() if slot == 0)
 
+    def slot_seconds(self, mint: str, offsets: tuple[int, ...]) -> int | None:
+        """The offset about to be evaluated, before ack."""
+        slot = self._slot.get(mint)
+        if slot is None or slot >= len(offsets):
+            return None
+        return offsets[slot]
+
+    def count_since(self, now_ms: int, window_ms: int) -> int:
+        start = now_ms - window_ms
+        return sum(1 for seen in self._seen_ms.values() if seen >= start)
+
 
 def eval_offsets(min_age_seconds: int, followups: tuple[int, ...]) -> tuple[int, ...]:
     """First look is min_age after migration, then each later offset."""
