@@ -49,20 +49,32 @@ def main(argv: list[str] | None = None) -> int:
     return 2
 
 
+_GLOBAL_FLAGS = (
+    ("--config", "config/default.yaml"),
+    ("--ledger", "var/hlpaper.sqlite"),
+    ("--kill-file", "var/KILL"),
+    ("--log-file", "var/hlpaper.log"),
+    ("--pid-file", "var/hlpaper.pid"),
+)
+
+
+def _add_globals(parser: argparse.ArgumentParser, *, suppress: bool) -> None:
+    """Register process flags. Subparsers suppress defaults so a leading flag survives."""
+    for flag, default in _GLOBAL_FLAGS:
+        parser.add_argument(flag, default=argparse.SUPPRESS if suppress else default)
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="hlpaper")
-    parser.add_argument("--config", default="config/default.yaml")
-    parser.add_argument("--ledger", default="var/hlpaper.sqlite")
-    parser.add_argument("--kill-file", default="var/KILL")
-    parser.add_argument("--log-file", default="var/hlpaper.log")
-    parser.add_argument("--pid-file", default="var/hlpaper.pid")
+    _add_globals(parser, suppress=False)
     sub = parser.add_subparsers(dest="command", required=True)
-    run = sub.add_parser("run")
+    child = argparse.ArgumentParser(add_help=False)
+    _add_globals(child, suppress=True)
+    run = sub.add_parser("run", parents=[child])
     run.add_argument("--mode", default="paper")
     run.add_argument("--duration", type=int, default=0)
-    sub.add_parser("report")
-    sub.add_parser("status")
-    sub.add_parser("doctor")
+    for name in ("report", "status", "doctor"):
+        sub.add_parser(name, parents=[child])
     return parser
 
 

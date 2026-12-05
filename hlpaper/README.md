@@ -39,22 +39,30 @@ liquidity, so the maker schedule is not used. The rate is config
 
 ## Universe
 
-Requested names, checked against `metaAndAssetCtxs` on 2026-12-05. All ten
+Requested names, checked against `metaAndAssetCtxs` on 2026-12-05. All twelve
 were listed. The process re-reads meta every cycle and skips any name that
-disappears, with a log line.
+disappears, with a log line. Tape backfill and whale features follow this
+list.
 
 | Name | Tier-0 max leverage | 3x | 5x | 10x |
 | --- | --- | --- | --- | --- |
 | BTC | 40 | yes | yes | yes |
 | ETH | 25 | yes | yes | yes |
 | SOL | 20 | yes | yes | yes |
+| HYPE | 10 | yes | yes | yes |
+| XRP | 20 | yes | yes | yes |
 | kPEPE | 10 | yes | yes | yes |
 | kBONK | 10 | yes | yes | yes |
+| WIF | 5 | yes | yes | skipped |
+| POPCAT | 3 | yes | skipped | skipped |
+| PENGU | 5 | yes | yes | skipped |
 | FARTCOIN | 10 | yes | yes | yes |
 | PUMP | 10 | yes | yes | yes |
-| WIF | 5 | yes | yes | skipped |
-| PENGU | 5 | yes | yes | skipped |
-| POPCAT | 3 | yes | skipped | skipped |
+
+HYPE is margin table 52: 10x from 0 notional, 5x from 20,000,000. XRP is
+margin table 53: 20x from 0, 10x from 40,000,000. At paper size the 3x, 5x,
+and 10x books all clear tier 0 for both. A 10x HYPE order is skipped if its
+notional reaches the 20,000,000 tier.
 
 Margin table ids below 50 are a single tier whose max leverage is the id
 (WIF 5, PENGU 5, POPCAT 3 on that date). Ids 50 and above come from
@@ -65,7 +73,7 @@ Leverage is not silently lowered.
 ## Strategy
 
 This is a starting idea. It is config-driven and unproven. Defaults live in
-`config/default.yaml` (`config_version: 2026-12-05.1`). Bump
+`config/default.yaml` (`config_version: 2026-12-05.2`). Bump
 `config_version` when the numbers change. If the file bytes change under the
 same version, the process logs a warning.
 
@@ -192,7 +200,8 @@ Two optional risk checks exist and default off. `place_stop_beyond` moves an
 ATR stop past the nearest level instead of onto it, and resizes the trade so
 risk stays 1 percent. `block_into_level` skips an entry that is already within
 `into_level_atr` of a level in front of the trade. Either flag changes orders,
-so the loader refuses them until `config_version` is no longer `2026-12-05.1`.
+The loader refuses either flag while `config_version` is `2026-12-05.1`.
+This file is `2026-12-05.2` because the universe changed. Both flags stay off.
 
 Timeframes from `candleSnapshot`: 1m, 5m, 15m, 30m, 1h, 4h, 1d, 1w. The 1h
 series is the one the regime filter already fetches. The others are cached.

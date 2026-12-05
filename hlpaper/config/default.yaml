@@ -1,4 +1,4 @@
-config_version: "2026-12-05.1"
+config_version: "2026-12-05.2"
 starting_equity_usd: "10000"
 loop_seconds: 60
 request_gap_seconds: "0.2"
@@ -7,6 +7,8 @@ universe:
   - BTC
   - ETH
   - SOL
+  - HYPE
+  - XRP
   - kPEPE
   - kBONK
   - WIF

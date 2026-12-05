@@ -194,7 +194,7 @@ def test_cluster_is_marked_without_a_tap() -> None:
 
 def test_default_config_keeps_level_orders_off() -> None:
     cfg = load_settings(ROOT / "config" / "default.yaml")
-    assert cfg.config_version == "2026-12-05.1"
+    assert cfg.config_version == "2026-12-05.2"
     assert cfg.levels.place_stop_beyond is False
     assert cfg.levels.block_into_level is False
     assert cfg.levels.hold_class_name == "swing"
@@ -204,7 +204,8 @@ def test_default_config_keeps_level_orders_off() -> None:
 def test_enabling_orders_on_the_baseline_version_is_refused(tmp_path: Path) -> None:
     text = (ROOT / "config" / "default.yaml").read_text(encoding="utf-8")
     path = tmp_path / "on.yaml"
-    edited = text.replace("place_stop_beyond: false", "place_stop_beyond: true")
+    edited = text.replace('config_version: "2026-12-05.2"', 'config_version: "2026-12-05.1"')
+    edited = edited.replace("place_stop_beyond: false", "place_stop_beyond: true")
     path.write_text(edited, encoding="utf-8")
     with pytest.raises(ValueError, match="bump config_version"):
         load_settings(path)
