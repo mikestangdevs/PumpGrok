@@ -58,7 +58,10 @@ def _facts(**overrides: object) -> TokenFacts:
         "danger_risks": (),
         "buys_m5": 8,
         "sells_m5": 3,
+        "buys_h1": 8,
+        "sells_h1": 3,
         "runup_pct": Decimal("10"),
+        "age_seconds": 700,
         "honeypot_flagged": False,
         "smart_wallets_inside": 0,
         "smart_wallets_selling": 0,
@@ -81,7 +84,12 @@ def test_packaged_thresholds_match_the_stated_gates() -> None:
     assert cfg.hard_stop_pct == Decimal("-0.25")
     assert cfg.liquidity_drop_pct == Decimal("0.30")
     assert cfg.max_hold_seconds == 21600
-    assert cfg.take_profit[-1].sell_fraction_of_original == Decimal("1")
+    assert cfg.min_entry_liquidity_usd == Decimal("20000")
+    assert cfg.min_age_seconds == 600
+    assert cfg.scout_interval_seconds == 300
+    assert cfg.scout_max_mints == 10
+    assert cfg.take_profit[0].sell_fraction_of_original == Decimal("0.40")
+    assert cfg.take_profit[-1].sell_fraction_of_original == Decimal("0.80")
     weights = {caller.name: caller.weight for caller in cfg.callers}
     assert weights["Kit0"] == Decimal("0.1")
     assert weights["Tradewiki Wiki"] == Decimal(0)
@@ -137,15 +145,6 @@ def test_exit_ladder_trail_time_liquidity_and_dev_sell(tmp_path: Path) -> None:
         pos, Mark(Decimal("0.0007"), Decimal("20000"), Decimal("2"), False), cfg, 1_000, kill=False
     )
     assert hard is not None and hard.reason == "hard_stop"
-    pos.peak_price = pos.entry_price * Decimal("1.4")
-    trail = plan_exit(
-        pos,
-        Mark(pos.peak_price * Decimal("0.6"), Decimal("20000"), Decimal("2"), False),
-        cfg,
-        1_000,
-        kill=False,
-    )
-    assert trail is not None and trail.reason == "trailing_stop"
     rich = plan_exit(
         pos,
         Mark(pos.entry_price * Decimal("3"), Decimal("20000"), Decimal("2"), False),
@@ -166,6 +165,25 @@ def test_exit_ladder_trail_time_liquidity_and_dev_sell(tmp_path: Path) -> None:
         pos, Mark(pos.entry_price, Decimal("20000"), Decimal("1"), False), cfg, 1_000, kill=False
     )
     assert dev is not None and dev.reason == "dev_sell"
+    pos.tokens_remaining = pos.tokens_original * Decimal("0.2")
+    pos.peak_price = pos.entry_price * Decimal("1.4")
+    trail = plan_exit(
+        pos,
+        Mark(pos.peak_price * Decimal("0.6"), Decimal("20000"), Decimal("2"), False),
+        cfg,
+        1_000,
+        kill=False,
+    )
+    assert trail is not None and trail.reason == "trailing_stop"
+    held = plan_exit(
+        pos,
+        Mark(pos.entry_price, Decimal("20000"), Decimal("2"), False),
+        cfg,
+        21_600_000,
+        kill=False,
+    )
+    assert held is None
+    pos.peak_price = pos.entry_price
     timed = plan_exit(
         pos,
         Mark(pos.entry_price, Decimal("20000"), Decimal("2"), False),
@@ -174,6 +192,15 @@ def test_exit_ladder_trail_time_liquidity_and_dev_sell(tmp_path: Path) -> None:
         kill=False,
     )
     assert timed is not None and timed.reason == "time_stop"
+    pos.entry_top_holder_pct = Decimal("12")
+    whale = plan_exit(
+        pos,
+        Mark(pos.entry_price, Decimal("20000"), Decimal("2"), False, top_holder_pct=Decimal("6")),
+        cfg,
+        1_000,
+        kill=False,
+    )
+    assert whale is not None and whale.reason == "whale_dump"
 
 
 def test_signal_is_not_called_when_gates_fail() -> None:
@@ -453,8 +480,12 @@ def test_article_thresholds_reject_dev_flow_runup_and_honeypot() -> None:
     assert cfg.smart_wallet_gate is False
     assert "creator_cap" in evaluate_gates(_facts(creator_holder_pct=Decimal("6")), cfg).reasons
     assert "buy_sell" in evaluate_gates(_facts(buys_m5=1, sells_m5=4), cfg).reasons
-    assert "runup" in evaluate_gates(_facts(runup_pct=Decimal("300")), cfg).reasons
-    assert "honeypot" in evaluate_gates(_facts(honeypot_flagged=True), cfg).reasons
+    assert "buy_sell" not in evaluate_gates(_facts(buys_m5=5, sells_m5=5), cfg).reasons
+    assert "runup" in evaluate_gates(_facts(runup_pct=Decimal("301")), cfg).reasons
+    assert "runup" not in evaluate_gates(_facts(runup_pct=Decimal("300")), cfg).reasons
+    assert "honeypot" in evaluate_gates(_facts(buys_h1=20, sells_h1=0), cfg).reasons
+    assert "too_new" in evaluate_gates(_facts(age_seconds=60), cfg).reasons
+    assert "liquidity_floor" in evaluate_gates(_facts(liquidity_usd=Decimal("10000")), cfg).reasons
     paced = evaluate_gates(
         _facts(volume_m5_usd=Decimal("4000"), volume_h1_usd=Decimal("120000")),
         cfg,

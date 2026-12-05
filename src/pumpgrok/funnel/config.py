@@ -91,6 +91,14 @@ class FunnelConfig:
     smart_weight_cap: Decimal
     smart_wallets: tuple[str, ...]
     judge_enabled: bool
+    min_age_seconds: int
+    scout_interval_seconds: int
+    scout_max_mints: int
+    honeypot_min_buys_h1: int
+    trail_remainder_fraction: Decimal
+    dev_abort_holder_pct: Decimal
+    whale_dump_pct_points: Decimal
+    panic_sell_multiple: Decimal
     signal_min_calls: int
     signal_outcome_poll_seconds: int
     signal_max_outcome_marks: int
@@ -182,6 +190,14 @@ def _build(raw: object) -> FunnelConfig:
         smart_weight_cap=_dec(wallets, "max_weight", Decimal(0), Decimal(1)),
         smart_wallets=_addresses(wallets),
         judge_enabled=_bool(judge, "enabled"),
+        min_age_seconds=_int(gates, "min_age_seconds", 0, 86_400),
+        scout_interval_seconds=_int(funnel, "scout_interval_seconds", 15, 86_400),
+        scout_max_mints=_int(funnel, "scout_max_mints", 1, 50),
+        honeypot_min_buys_h1=_int(gates, "honeypot_min_buys_h1", 1, 10_000),
+        trail_remainder_fraction=_dec(exits, "trail_remainder_fraction", Decimal(0), Decimal(1)),
+        dev_abort_holder_pct=_dec(exits, "dev_abort_holder_pct", Decimal(0), Decimal(100)),
+        whale_dump_pct_points=_dec(exits, "whale_dump_pct_points", Decimal(0), Decimal(100)),
+        panic_sell_multiple=_dec(exits, "panic_sell_multiple", Decimal(1), Decimal(100)),
         signal_min_calls=_int(signals, "min_calls_before_rescore", 1, 10_000),
         signal_outcome_poll_seconds=_int(signals, "outcome_poll_seconds", 5, 86_400),
         signal_max_outcome_marks=_int(signals, "max_outcome_marks_per_poll", 0, 10),
@@ -266,8 +282,6 @@ def _ladder(exits: dict[str, object]) -> tuple[TakeProfit, ...]:
     fractions = [step.sell_fraction_of_original for step in ordered]
     if gains != sorted(gains) or fractions != sorted(fractions):
         raise FunnelConfigError("take_profit ladder must increase")
-    if ordered[-1].sell_fraction_of_original != Decimal(1):
-        raise FunnelConfigError("take_profit ladder must end at a full sell")
     return ordered
 
 

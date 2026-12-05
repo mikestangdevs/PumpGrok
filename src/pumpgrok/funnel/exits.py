@@ -78,6 +78,14 @@ def _forced(
         order = _all(pos, "liquidity_drop", mid, stale)
     elif _dev_sold(pos, mark, cfg):
         order = _all(pos, "dev_sell", mid, stale)
+    elif _dev_heavy(mark, cfg):
+        order = _all(pos, "dev_heavy", mid, stale)
+    elif _whale_dump(pos, mark, cfg):
+        order = _all(pos, "whale_dump", mid, stale)
+    elif _panic(mark, cfg):
+        order = _all(pos, "panic", mid, stale)
+    elif _lp_unlock(pos, mark, cfg):
+        order = _all(pos, "lp_unlock", mid, stale)
     elif not stale and pos.entry_price > 0:
         order = _price_stop(pos, cfg, mid)
     return order
@@ -85,13 +93,18 @@ def _forced(
 
 def _price_stop(pos: Position, cfg: FunnelConfig, mid: Decimal) -> ExitOrder | None:
     gain = (mid - pos.entry_price) / pos.entry_price
-    armed = pos.peak_price >= pos.entry_price * (Decimal(1) + cfg.trail_activate_gain_pct)
     order: ExitOrder | None = None
     if gain <= cfg.hard_stop_pct:
         order = _all(pos, "hard_stop", mid, False)
-    elif armed and mid <= pos.peak_price * (Decimal(1) - cfg.trail_drawdown_pct):
+    elif _flyer(pos, cfg) and mid <= pos.peak_price * (Decimal(1) - cfg.trail_drawdown_pct):
         order = _all(pos, "trailing_stop", mid, False)
     return order
+
+
+def _flyer(pos: Position, cfg: FunnelConfig) -> bool:
+    if pos.tokens_original <= 0:
+        return False
+    return pos.tokens_remaining <= pos.tokens_original * cfg.trail_remainder_fraction
 
 
 def _liquidity_down(pos: Position, mark: Mark, cfg: FunnelConfig) -> bool:
@@ -104,7 +117,32 @@ def _liquidity_down(pos: Position, mark: Mark, cfg: FunnelConfig) -> bool:
 def _dev_sold(pos: Position, mark: Mark, cfg: FunnelConfig) -> bool:
     if mark.creator_holder_pct is None:
         return False
-    return mark.creator_holder_pct <= pos.creator_pct_entry - cfg.dev_sell_drop_pct_points
+    return mark.creator_holder_pct < pos.creator_pct_entry - cfg.dev_sell_drop_pct_points
+
+
+def _dev_heavy(mark: Mark, cfg: FunnelConfig) -> bool:
+    if mark.creator_holder_pct is None:
+        return False
+    return mark.creator_holder_pct >= cfg.dev_abort_holder_pct
+
+
+def _whale_dump(pos: Position, mark: Mark, cfg: FunnelConfig) -> bool:
+    if mark.top_holder_pct is None or pos.entry_top_holder_pct <= 0:
+        return False
+    sold = pos.entry_top_holder_pct - mark.top_holder_pct
+    return sold >= cfg.whale_dump_pct_points
+
+
+def _panic(mark: Mark, cfg: FunnelConfig) -> bool:
+    if mark.buys_m5 is None or mark.sells_m5 is None or mark.buys_m5 <= 0:
+        return False
+    return mark.sells_m5 > mark.buys_m5 * cfg.panic_sell_multiple
+
+
+def _lp_unlock(pos: Position, mark: Mark, cfg: FunnelConfig) -> bool:
+    if mark.lp_locked_pct is None or pos.entry_lp_locked_pct <= 0:
+        return False
+    return mark.lp_locked_pct < cfg.min_lp_locked_pct
 
 
 def _profit(pos: Position, cfg: FunnelConfig, price: Decimal) -> ExitOrder | None:
@@ -132,6 +170,9 @@ def _time_stop(
     stale: bool,
 ) -> ExitOrder | None:
     held_ms = now_ms - pos.opened_ms
-    if held_ms < cfg.max_hold_seconds * 1000:
+    if held_ms < cfg.max_hold_seconds * 1000 or pos.entry_price <= 0:
+        return None
+    peak_gain = (pos.peak_price - pos.entry_price) / pos.entry_price
+    if peak_gain >= cfg.trail_activate_gain_pct:
         return None
     return _all(pos, "time_stop", mid, stale)

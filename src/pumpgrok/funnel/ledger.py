@@ -90,7 +90,9 @@ CREATE TABLE IF NOT EXISTS positions (
   creator_checked_ms INTEGER NOT NULL,
   realized_pnl_usd TEXT NOT NULL,
   last_reason TEXT NOT NULL,
-  stages_done INTEGER NOT NULL DEFAULT 1
+  stages_done INTEGER NOT NULL DEFAULT 1,
+  entry_top_holder_pct TEXT NOT NULL DEFAULT '0',
+  entry_lp_locked_pct TEXT NOT NULL DEFAULT '0'
 );
 CREATE UNIQUE INDEX IF NOT EXISTS positions_one_open_mint
   ON positions(mint) WHERE status = 'open';
@@ -216,7 +218,23 @@ class Ledger:
         self._db: sqlite3.Connection | None = sqlite3.connect(path)
         self._db.row_factory = sqlite3.Row
         self._db.executescript(_SCHEMA)
+        self._migrate()
         self._db.commit()
+
+    def _migrate(self) -> None:
+        cols = {str(row[1]) for row in self._conn().execute("PRAGMA table_info(positions)")}
+        if "stages_done" not in cols:
+            self._conn().execute(
+                "ALTER TABLE positions ADD COLUMN stages_done INTEGER NOT NULL DEFAULT 1"
+            )
+        if "entry_top_holder_pct" not in cols:
+            self._conn().execute(
+                "ALTER TABLE positions ADD COLUMN entry_top_holder_pct TEXT NOT NULL DEFAULT '0'"
+            )
+        if "entry_lp_locked_pct" not in cols:
+            self._conn().execute(
+                "ALTER TABLE positions ADD COLUMN entry_lp_locked_pct TEXT NOT NULL DEFAULT '0'"
+            )
 
     @classmethod
     def read(cls, path: Path) -> Ledger:
@@ -247,8 +265,8 @@ class Ledger:
               tokens_original, tokens_remaining, cost_usd_original, cost_usd_remaining,
               entry_price, entry_liquidity_usd, last_price, peak_price, creator,
               creator_pct_entry, creator_pct_now, creator_checked_ms, realized_pnl_usd,
-              last_reason, stages_done
-            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+              last_reason, stages_done, entry_top_holder_pct, entry_lp_locked_pct
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             ON CONFLICT(position_id) DO UPDATE SET
               status=excluded.status, closed_ts=excluded.closed_ts,
               tokens_original=excluded.tokens_original,
@@ -597,6 +615,14 @@ class Ledger:
         return self._db
 
 
+def _optional_dec(row: sqlite3.Row, name: str) -> Decimal:
+    names = set(row.keys())
+    if name not in names:
+        return Decimal(0)
+    text = str(row[name])
+    return Decimal(text) if text else Decimal(0)
+
+
 def _text(value: Decimal) -> str:
     return format(value, "f")
 
@@ -672,6 +698,8 @@ def _position_row(pos: Position) -> tuple[object, ...]:
         _text(pos.realized_pnl_usd),
         pos.last_reason,
         pos.stages_done,
+        _text(pos.entry_top_holder_pct),
+        _text(pos.entry_lp_locked_pct),
     )
 
 
@@ -698,5 +726,7 @@ def _position(row: sqlite3.Row) -> Position:
         creator_checked_ms=int(row["creator_checked_ms"]),
         realized_pnl_usd=_dec(row["realized_pnl_usd"]),
         last_reason=str(row["last_reason"]),
-        stages_done=int(row["stages_done"]),
+        stages_done=int(row["stages_done"]) if "stages_done" in set(row.keys()) else 1,
+        entry_top_holder_pct=_optional_dec(row, "entry_top_holder_pct"),
+        entry_lp_locked_pct=_optional_dec(row, "entry_lp_locked_pct"),
     )

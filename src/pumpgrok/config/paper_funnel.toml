@@ -10,6 +10,8 @@ reevaluate_seconds = 600
 request_timeout_seconds = "12"
 dev_sell_poll_seconds = 15
 rug_recheck_seconds = 15
+scout_interval_seconds = 300
+scout_max_mints = 10
 
 [sources]
 pumpportal_ws = "wss://pumpportal.fun/api/data"
@@ -31,9 +33,11 @@ max_creator_holder_pct = "5"
 min_volume_m5_usd = "3000"
 # 3 means the 5-minute print is at least 3x the hour's average pace.
 min_m5_vs_hour_multiple = "3"
-min_entry_liquidity_usd = "1000"
-# Reject a mint already up this many percent on the 5-minute or 1-hour change.
+min_entry_liquidity_usd = "20000"
+min_age_seconds = 600
+# Reject a mint already up this many percent in the last hour.
 max_runup_pct = "300"
+honeypot_min_buys_h1 = 20
 # Rugcheck danger rows (for example a creator with a rug history) reject the mint.
 reject_danger_risks = true
 reject_honeypot_risk = true
@@ -52,20 +56,28 @@ slippage_bps = 100
 hard_stop_pct = "-0.25"
 trail_activate_gain_pct = "0.20"
 trail_drawdown_pct = "0.30"
+trail_remainder_fraction = "0.20"
 liquidity_drop_pct = "0.30"
 max_hold_seconds = 21600
-# Percentage points of supply. A creator holding 2.0 who falls to 1.4 is a dev sell.
-dev_sell_drop_pct_points = "0.5"
+# A peak at or above trail_activate_gain_pct skips the 6h timer. That is the "dead money" rule.
+# Any drop in the creator's share is a dev sell. 25% held at any later check aborts.
+dev_sell_drop_pct_points = "0"
+dev_abort_holder_pct = "25"
+whale_dump_pct_points = "5"
+panic_sell_multiple = "3"
 
 [[exits.take_profit]]
 gain_pct = "0.50"
-sell_fraction_of_original = "0.50"
+sell_fraction_of_original = "0.40"
 
 [[exits.take_profit]]
 gain_pct = "1.50"
-sell_fraction_of_original = "1"
+sell_fraction_of_original = "0.80"
 
-# Caller weights are tiebreakers after every gate has passed.
+# The fixed ticket is one fill. The 40/40/20 split is the exit ladder above.
+[entries]
+stage_gap_seconds = 0
+stages = ["1"]
 # They do not change the fixed ticket and they do not open a failed mint.
 # Scores stay at these values until a caller has min_calls_before_rescore
 # logged calls with a forward price. The session does not rewrite this file.
@@ -93,13 +105,6 @@ weight = "0"
 [[signals.callers]]
 name = "Kamello"
 weight = "0"
-
-# One stage is the whole fixed ticket. Extra stages are fractions that must sum to 1.
-# The article names staged entries; the prompt blocks did not state tranche sizes,
-# so the default is a single fill. stage_gap_seconds is the wait before the next stage.
-[entries]
-stage_gap_seconds = 0
-stages = ["1"]
 
 # Smart-wallet list is empty until the operator fills addresses.
 # gate_enabled false means observations are a tiebreaker weight, not a veto.

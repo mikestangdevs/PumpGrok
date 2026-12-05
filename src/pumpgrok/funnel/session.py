@@ -185,6 +185,7 @@ def _one_judgement(
         facts,
         smart_wallets_inside=book.inside(facts.mint),
         smart_wallets_selling=book.selling(facts.mint),
+        age_seconds=_age_seconds(facts, now_ms),
     )
     if stamped.creator:
         ledger.note_creator(
@@ -199,6 +200,12 @@ def _one_judgement(
         item.weight += book.weight(facts.mint)
         _log_judge(cfg, facts.mint, ledger, ts, now_ms)
     return item
+
+
+def _age_seconds(facts: TokenFacts, now_ms: int) -> int | None:
+    if facts.pair_created_ms is None:
+        return facts.age_seconds
+    return max(0, (now_ms - facts.pair_created_ms) // 1000)
 
 
 def _log_judge(cfg: FunnelConfig, mint: str, ledger: Ledger, ts: str, now_ms: int) -> None:
@@ -235,7 +242,7 @@ async def _advance_stages(
         if now_ms <= pos.opened_ms + pos.stages_done * cfg.stage_gap_seconds * 1000:
             continue
         facts = await feed.load(pos.mint)
-        if facts is None or not _stage_ok(facts, cfg, book):
+        if facts is None or not _stage_ok(facts, cfg, book, now_ms):
             pos.stages_done = len(cfg.entry_stages)
             ledger.save_position(pos)
             continue
@@ -244,11 +251,12 @@ async def _advance_stages(
         ledger.save_position(pos)
 
 
-def _stage_ok(facts: TokenFacts, cfg: FunnelConfig, book: SmartWalletBook) -> bool:
+def _stage_ok(facts: TokenFacts, cfg: FunnelConfig, book: SmartWalletBook, now_ms: int) -> bool:
     stamped = replace(
         facts,
         smart_wallets_inside=book.inside(facts.mint),
         smart_wallets_selling=book.selling(facts.mint),
+        age_seconds=_age_seconds(facts, now_ms),
     )
     return evaluate_gates(stamped, cfg).passed
 

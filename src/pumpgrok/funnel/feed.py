@@ -25,6 +25,7 @@ class LiveFeed:
         self._queues = MintQueues()
         self._http = PublicJson(clock, cfg.request_timeout_seconds, _intervals(cfg), self._rate)
         self._portal = PortalStream(cfg.pumpportal_ws, clock, self._queues)
+        self._last_scout_ms = -(cfg.scout_interval_seconds * 1000)
 
     async def start(self) -> None:
         self._portal.start()
@@ -37,8 +38,12 @@ class LiveFeed:
         return self._portal.status()
 
     async def poll_mints(self) -> list[str]:
+        now_ms = int(self._clock.now() * 1000)
+        if now_ms - self._last_scout_ms < self._cfg.scout_interval_seconds * 1000:
+            return []
+        self._last_scout_ms = now_ms
         await self._discover()
-        return self._queues.take(self._cfg.max_evaluations_per_poll)
+        return self._queues.take(self._cfg.scout_max_mints)
 
     async def load(self, mint: str) -> TokenFacts | None:
         rug = await self._http.get_json(_mint_url(self._cfg.rugcheck_report, mint))

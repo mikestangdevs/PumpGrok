@@ -39,8 +39,13 @@ class TokenFacts:
     danger_risks: tuple[str, ...]
     buys_m5: int | None = None
     sells_m5: int | None = None
+    buys_h1: int | None = None
+    sells_h1: int | None = None
     runup_pct: Decimal | None = None
+    age_seconds: int | None = None
+    pair_created_ms: int | None = None
     honeypot_flagged: bool | None = None
+    largest_holder_pct: Decimal | None = None
     smart_wallets_inside: int | None = None
     smart_wallets_selling: int | None = None
 
@@ -61,6 +66,10 @@ class Mark:
     liquidity_usd: Decimal | None
     creator_holder_pct: Decimal | None
     rugged: bool | None
+    buys_m5: int | None = None
+    sells_m5: int | None = None
+    top_holder_pct: Decimal | None = None
+    lp_locked_pct: Decimal | None = None
 
 
 @dataclass
@@ -89,6 +98,8 @@ class Position:
     realized_pnl_usd: Decimal
     last_reason: str
     stages_done: int = 1
+    entry_top_holder_pct: Decimal = Decimal(0)
+    entry_lp_locked_pct: Decimal = Decimal(0)
 
 
 @dataclass(frozen=True)

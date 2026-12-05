@@ -21,7 +21,7 @@ def build_facts(mint: str, rug: object, dex: object) -> TokenFacts:
     holders = _list(_get(rug_row, "topHolders"))
     known = _dict(_get(rug_row, "knownAccounts"))
     price, liquidity, vol_m5, vol_h1 = _dex_metrics(dex, mint)
-    buys, sells, runup = _dex_flow(dex, mint)
+    buys, sells, buys_h1, sells_h1, runup, created_ms = _dex_flow(dex, mint)
     if liquidity is None:
         liquidity = parse_decimal(_get(rug_row, "totalMarketLiquidity"))
     if price is None:
@@ -50,8 +50,12 @@ def build_facts(mint: str, rug: object, dex: object) -> TokenFacts:
         danger_risks=_dangers(_list(_get(rug_row, "risks"))),
         buys_m5=buys,
         sells_m5=sells,
+        buys_h1=buys_h1,
+        sells_h1=sells_h1,
         runup_pct=runup,
+        pair_created_ms=created_ms,
         honeypot_flagged=_honeypot_flag(_list(_get(rug_row, "risks"))),
+        largest_holder_pct=_largest_holder(holders, known, _pool_ids(markets)),
     )
 
 
@@ -69,7 +73,20 @@ def mark_from(dex: object, rug: object, mint: str) -> Mark:
         creator = _text(rug_row.get("creator"))
         creator_pct = _creator_pct(_list(rug_row.get("topHolders")), creator)
         rugged = _bool_field(rug_row, "rugged")
-    return Mark(price, liquidity, creator_pct, rugged)
+    buys, sells, _buys_h1, _sells_h1, _runup, _created = _dex_flow(dex, mint)
+    markets = _list(_get(rug_row, "markets"))
+    holders = _list(_get(rug_row, "topHolders"))
+    known = _dict(_get(rug_row, "knownAccounts"))
+    return Mark(
+        price,
+        liquidity,
+        creator_pct,
+        rugged,
+        buys_m5=buys,
+        sells_m5=sells,
+        top_holder_pct=_largest_holder(holders, known, _pool_ids(markets)),
+        lp_locked_pct=_lp_pct(markets),
+    )
 
 
 def _dex_metrics(
@@ -95,16 +112,23 @@ def _dex_metrics(
     )
 
 
-def _dex_flow(payload: object, mint: str) -> tuple[int | None, int | None, Decimal | None]:
+def _dex_flow(
+    payload: object, mint: str
+) -> tuple[int | None, int | None, int | None, int | None, Decimal | None, int | None]:
     best = _deepest(payload, mint)
     if best is None:
-        return None, None, None
-    txns = _dict(_nested_map(best, "txns", "m5"))
-    buys = _count(_get(txns, "buys"))
-    sells = _count(_get(txns, "sells"))
+        return None, None, None, None, None, None
+    m5 = _dict(_nested_map(best, "txns", "m5"))
+    h1 = _dict(_nested_map(best, "txns", "h1"))
     change = _dict(best.get("priceChange"))
-    runup = _max_change(change)
-    return buys, sells, runup
+    return (
+        _count(_get(m5, "buys")),
+        _count(_get(m5, "sells")),
+        _count(_get(h1, "buys")),
+        _count(_get(h1, "sells")),
+        parse_decimal(_get(change, "h1")),
+        _count(best.get("pairCreatedAt")),
+    )
 
 
 def _deepest(payload: object, mint: str) -> dict[str, object] | None:
@@ -137,19 +161,6 @@ def _count(value: object) -> int | None:
     return value
 
 
-def _max_change(change: dict[str, object] | None) -> Decimal | None:
-    if change is None:
-        return None
-    found: list[Decimal] = []
-    for key in ("m5", "h1"):
-        parsed = parse_decimal(change.get(key))
-        if parsed is not None:
-            found.append(parsed)
-    if not found:
-        return None
-    return max(found)
-
-
 def _nested_map(row: dict[str, object], key: str, child: str) -> object:
     return _get(_dict(row.get(key)), child)
 
@@ -180,6 +191,32 @@ def _lp_pct(markets: list[object] | None) -> Decimal | None:
     if not pcts:
         return None
     return min(pcts)
+
+
+def _largest_holder(
+    holders: list[object] | None,
+    known: dict[str, object] | None,
+    pool_ids: set[str],
+) -> Decimal | None:
+    if holders is None:
+        return None
+    excluded = set(pool_ids)
+    excluded.update(_labeled_pools(known))
+    best: Decimal | None = None
+    for row in holders:
+        holder = _dict(row)
+        if holder is None:
+            return None
+        addr = _text(holder.get("address")) or ""
+        owner = _text(holder.get("owner")) or ""
+        if addr in excluded or owner in excluded:
+            continue
+        pct = parse_decimal(holder.get("pct"))
+        if pct is None:
+            return None
+        if best is None or pct > best:
+            best = pct
+    return best
 
 
 def _top10(

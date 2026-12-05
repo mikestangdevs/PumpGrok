@@ -28,22 +28,24 @@ Until the bar above is met and a separate review says the signer may exist, the 
 
 ## What the source notes contributed
 
-The attached prompt files were not in the workspace. The concrete numbers below are the ones those notes state in the research digest. Return claims, invites, and referral links were ignored. The token-launcher archetype was not built.
+The swarm prompts, the judge note, the three-bot note, and the engine README were read as design input. Return claims, invites, and referral links were ignored. The token-launcher archetype was not built. Live mode stays refused.
 
 itsbramo's seven roles map onto the existing seats. No eleventh seat was added.
 
 | Swarm role | Desk seat | Rule in the funnel |
 |---|---|---|
-| SCOUT | bot-01-scout | public discovery feed |
-| GUARD | bot-02-risk | mint and freeze revoked, LP lock, honeypot flag |
-| BUNDLE | bot-03-whale facts, bot-02-risk veto | top-10, dev share, sniper and bundle caps |
-| WHALE | bot-03-whale | smart-wallet list, off as a hard gate until addresses are set |
-| HEAT | bot-08-signal | 5-minute volume, 3x hourly pace, buys above sells, runup cap |
+| SCOUT | bot-01-scout | every 5 minutes, at most 10 mints, skip under 10 minutes old or under 20000 USD liquidity |
+| GUARD | bot-02-risk | mint and freeze revoked, every AMM pool locked, honeypot is 20 hourly buys and zero sells |
+| BUNDLE | bot-03-whale facts, bot-02-risk veto | insiders plus bundles at most 20 percent, dev at most 5 percent, top 10 at most 30 percent |
+| WHALE | bot-03-whale | listed wallets, off as a hard gate until addresses are set |
+| HEAT | bot-08-signal | 5-minute volume at least 3x the hourly pace, sells over buys fails, last-hour runup over 300 percent fails |
 | BRAIN | bot-00-chief | optional judge, off by default, does not size |
-| EXIT GUARD | bot-06-exit and bot-05-rug | ladder, trail, hard stop, 15 second rug recheck |
+| EXIT GUARD | bot-06-exit and bot-05-rug | plus 50 percent sells 40 percent, plus 150 percent sells another 40 percent, last 20 percent trails 30 percent off its peak, 6 hours with no plus 20 percent is dead money |
 
 SHILL, SNIPER, and JOURNAL remain desk seats the swarm notes do not name. SNIPER is the paper fill. JOURNAL is the blotter.
 
-The upstream engine's useful stages that this funnel did not already have are creator memory (a logged creator and mint, with the later paper price) and an adversarial check that stays optional. The judge is that check. It does not call a model in this tree. Monitor, fact extraction, the risk limits, the exits, and the blotter were already the paper path.
+The ticket stays 25 USD in one fill. The 40/40/20 split is the exit ladder, not a set of entry tranches. An open position also aborts on any creator sale, a creator still holding 25 percent, a top holder selling 5 percent of supply, 5-minute sells over 3x buys, liquidity down 30 percent, or an LP unlock. Missing entry fields fail closed.
+
+The upstream engine's useful stages that this funnel did not already have are creator memory (a logged creator and mint, with the later paper price) and an adversarial check that stays optional. The judge is that check. It does not call a model in this tree. Monitor filters from that README (five buyers, curve under 40 percent, age over 2 minutes) are not the scout rules above.
 
 Caller samples, smart-wallet hits, creator rows, and judge probabilities stay in the blotter so a later week can rescore them. They do not change this promotion bar. A judge probability never changes ticket size. Live mode stays refused.

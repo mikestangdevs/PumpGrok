@@ -65,6 +65,8 @@ def open_position(
         realized_pnl_usd=Decimal(0),
         last_reason="gates_passed",
         stages_done=1,
+        entry_top_holder_pct=facts.largest_holder_pct or Decimal(0),
+        entry_lp_locked_pct=facts.lp_locked_pct or Decimal(0),
     )
     trade = Trade(
         position_id=position_id,

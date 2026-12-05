@@ -29,6 +29,7 @@ def evaluate_gates(facts: TokenFacts, cfg: FunnelConfig) -> GateResult:
     _creator_cap(reasons, facts, cfg)
     _flow(reasons, facts)
     _runup(reasons, facts, cfg)
+    _age(reasons, facts, cfg)
     _honeypot(reasons, facts, cfg)
     _smart(reasons, facts, cfg)
     if facts.price_usd is None or facts.price_usd <= 0:
@@ -112,23 +113,30 @@ def _creator_cap(reasons: list[str], facts: TokenFacts, cfg: FunnelConfig) -> No
 def _flow(reasons: list[str], facts: TokenFacts) -> None:
     if facts.buys_m5 is None or facts.sells_m5 is None:
         reasons.append("blind_flow")
-    elif facts.buys_m5 <= facts.sells_m5:
+    elif facts.sells_m5 > facts.buys_m5:
         reasons.append("buy_sell")
 
 
 def _runup(reasons: list[str], facts: TokenFacts, cfg: FunnelConfig) -> None:
     if facts.runup_pct is None:
         reasons.append("blind_runup")
-    elif facts.runup_pct >= cfg.max_runup_pct:
+    elif facts.runup_pct > cfg.max_runup_pct:
         reasons.append("runup")
+
+
+def _age(reasons: list[str], facts: TokenFacts, cfg: FunnelConfig) -> None:
+    if facts.age_seconds is None:
+        reasons.append("blind_age")
+    elif facts.age_seconds < cfg.min_age_seconds:
+        reasons.append("too_new")
 
 
 def _honeypot(reasons: list[str], facts: TokenFacts, cfg: FunnelConfig) -> None:
     if not cfg.reject_honeypot_risk:
         return
-    if facts.honeypot_flagged is None:
+    if facts.buys_h1 is None or facts.sells_h1 is None:
         reasons.append("blind_honeypot")
-    elif facts.honeypot_flagged:
+    elif facts.buys_h1 >= cfg.honeypot_min_buys_h1 and facts.sells_h1 == 0:
         reasons.append("honeypot")
 
 
