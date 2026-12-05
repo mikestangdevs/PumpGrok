@@ -1,0 +1,14 @@
+[Unit]
+Description=hlpaper Hyperliquid paper perps (no live trading)
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/crypto-bot/hlpaper
+Environment=PYTHONUNBUFFERED=1
+ExecStart=%h/crypto-bot/hlpaper/.venv/bin/python -m hlpaper run --mode paper --config config/default.yaml
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target

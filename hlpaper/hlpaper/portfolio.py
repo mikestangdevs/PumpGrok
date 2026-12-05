@@ -1,0 +1,143 @@
+"""Per-variant cash, isolated margin, and paper PnL."""
+
+from __future__ import annotations
+
+from decimal import Decimal
+
+from .decimals import ZERO
+from .margin import maintenance_required
+from .models import Book, Plan, Position, Tier
+
+
+def fresh_book(leverage: int, equity: Decimal) -> Book:
+    return Book(
+        leverage=leverage,
+        cash=equity,
+        realized=ZERO,
+        positions={},
+        day_key="",
+        day_start_equity=equity,
+        halt_reason="",
+    )
+
+
+def unrealized(pos: Position, mark: Decimal) -> Decimal:
+    return Decimal(pos.side) * (mark - pos.entry) * pos.qty
+
+
+def book_equity(book: Book, marks: dict[str, Decimal]) -> Decimal:
+    total = book.cash
+    for coin, pos in book.positions.items():
+        mark = marks.get(coin, pos.entry)
+        total += pos.isolated_margin + unrealized(pos, mark)
+    return total
+
+
+def book_unrealized(book: Book, marks: dict[str, Decimal]) -> Decimal:
+    total = ZERO
+    for coin, pos in book.positions.items():
+        total += unrealized(pos, marks.get(coin, pos.entry))
+    return total
+
+
+def open_position(
+    book: Book,
+    plan: Plan,
+    coin: str,
+    side: int,
+    ts: str,
+    opened_ms: int,
+    hour: int,
+    config_version: str,
+    config_hash: str,
+) -> Position:
+    book.cash -= plan.margin + plan.fee
+    pos = Position(
+        coin=coin,
+        side=side,
+        qty=plan.qty,
+        entry=plan.vwap,
+        stop=plan.stop,
+        liq=plan.liq,
+        leverage=book.leverage,
+        isolated_margin=plan.margin,
+        initial_margin=plan.margin,
+        fees=plan.fee,
+        funding=ZERO,
+        opened_ts=ts,
+        opened_ms=opened_ms,
+        last_funding_hour=hour,
+        config_version=config_version,
+        config_hash=config_hash,
+    )
+    book.positions[coin] = pos
+    return pos
+
+
+def apply_funding(pos: Position, payment: Decimal, hour: int) -> None:
+    """`payment` is positive when the position pays. It comes out of isolated margin."""
+    pos.isolated_margin -= payment
+    pos.funding += payment
+    pos.last_funding_hour = hour
+
+
+def settle_close(
+    book: Book, coin: str, exit_px: Decimal, exit_fee: Decimal
+) -> tuple[Decimal, bool]:
+    """Close at a book price. Loss beyond isolated margin is clamped (backstop)."""
+    pos = book.positions.pop(coin)
+    price_pnl = Decimal(pos.side) * (exit_px - pos.entry) * pos.qty
+    raw = pos.isolated_margin + price_pnl - exit_fee
+    clamped = raw < 0
+    credit = raw if raw > 0 else ZERO
+    book.cash += credit
+    realized = credit - pos.initial_margin - pos.fees
+    book.realized += realized
+    return realized, clamped
+
+
+def margin_breached(pos: Position, mark: Decimal, tiers: tuple[Tier, ...]) -> bool:
+    if pos.isolated_margin <= 0:
+        return True
+    return pos.isolated_margin <= maintenance_required(mark, pos.qty, tiers)
+
+
+def exit_kind(pos: Position, mark: Decimal, trend: str, breached: bool) -> str | None:
+    """Why a position should leave, or None to hold. Flat trend does not exit."""
+    if breached or _mark_through_liq(pos, mark):
+        return "liquidation"
+    if _mark_through_stop(pos, mark):
+        return "stop"
+    if pos.side == 1 and trend == "short":
+        return "regime"
+    if pos.side == -1 and trend == "long":
+        return "regime"
+    return None
+
+
+def _mark_through_liq(pos: Position, mark: Decimal) -> bool:
+    if pos.side == 1:
+        return mark <= pos.liq
+    return mark >= pos.liq
+
+
+def _mark_through_stop(pos: Position, mark: Decimal) -> bool:
+    if pos.side == 1:
+        return mark <= pos.stop
+    return mark >= pos.stop
+
+
+def update_halt(book: Book, equity: Decimal, day_key: str, halt_pct: Decimal, kill: bool) -> None:
+    if book.day_key != day_key:
+        book.day_key = day_key
+        book.day_start_equity = equity
+        if book.halt_reason == "daily_loss":
+            book.halt_reason = ""
+    if kill:
+        book.halt_reason = "kill"
+        return
+    if book.halt_reason == "kill":
+        book.halt_reason = ""
+    start = book.day_start_equity
+    if start > 0 and (start - equity) / start >= halt_pct:
+        book.halt_reason = "daily_loss"

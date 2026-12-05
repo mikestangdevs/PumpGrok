@@ -1,0 +1,68 @@
+config_version: "2026-12-05.1"
+starting_equity_usd: "10000"
+loop_seconds: 60
+request_gap_seconds: "0.2"
+info_timeout_seconds: "20"
+universe:
+  - BTC
+  - ETH
+  - SOL
+  - kPEPE
+  - kBONK
+  - WIF
+  - POPCAT
+  - PENGU
+  - FARTCOIN
+  - PUMP
+leverage_variants:
+  - 3
+  - 5
+  - 10
+fees:
+  taker_rate: "0.00045"
+  source: "Hyperliquid docs, Fees, tier 0 base taker 0.045 percent for validator-operated perps. https://hyperliquid.gitbook.io/hyperliquid-docs/trading/fees"
+risk:
+  risk_per_trade: "0.01"
+  max_open_positions: 2
+  daily_loss_halt_pct: "0.05"
+  atr_period: 14
+  stop_atr_multiple: "1.5"
+  liq_distance_multiple: "2"
+  max_slippage_bps: "30"
+  min_fill_ratio: "0.8"
+regime:
+  ema_fast: 20
+  ema_slow: 50
+  candle_interval: "1h"
+  range_days: 7
+  range_block_fraction: "0.10"
+  quiet_volume_ratio: "0.50"
+crowding:
+  funding_extreme_hourly: "0.0001"
+  oi_rise_fraction: "0.03"
+liquidation_freeze:
+  enabled: true
+  window_minutes: 15
+  freeze_minutes: 30
+  notional_usd: "50000000"
+  families:
+    - BTC-USDT
+    - ETH-USDT
+    - SOL-USDT
+whales:
+  enabled: true
+  count: 12
+  poll_per_cycle: 4
+  scan_cap: 80
+  min_account_usd: "1000000"
+  max_account_usd: "2000000000"
+  min_position_usd: "250000"
+  forward_hours: 4
+  thin_n: 30
+  flat_notional_usd: "1000000"
+  seed_file: "seed_whales.json"
+  leaderboard_ttl_seconds: 3600
+promotion:
+  min_days: 14
+  min_closed_trades: 100
+  max_drawdown_fraction_of_start: "0.15"
