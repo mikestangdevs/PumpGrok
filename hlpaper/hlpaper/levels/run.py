@@ -12,6 +12,16 @@ from ..indicators import atr
 from ..ledger import Ledger
 from ..models import Candle, Level
 from ..parse import parse_candles
+from .context import (
+    HIGHER,
+    atr_distance,
+    ema200_side,
+    emas_for,
+    fee_over_atr,
+    higher_ema_confluence,
+    prior_touch_count,
+    round_anchors,
+)
 from .feed import (
     INTERVAL_MS,
     REFRESH_MS,
@@ -21,9 +31,16 @@ from .feed import (
     merge_candles,
     note_series,
 )
-from .orders import stop_and_target
 from .scan import current_levels, latest_touches, marked_levels, resolved_outcomes
 from .structure import depth_walls
+from .tape import (
+    backfill_one,
+    maybe_rotate,
+    store_book,
+    store_liquidation,
+    store_market,
+    upsert_candles,
+)
 from .types import KeyLevel
 
 log = logging.getLogger("hlpaper")
@@ -44,6 +61,9 @@ def record_levels(
     version: str,
     config_hash: str,
     atr_period: int,
+    taker_rate: Decimal,
+    markets: dict[str, tuple[Decimal, Decimal]],
+    liquidations: dict[str, tuple[Decimal, int]],
 ) -> None:
     """Write feature and lab rows. Failures stay inside this function."""
     try:
@@ -61,6 +81,9 @@ def record_levels(
             version,
             config_hash,
             atr_period,
+            taker_rate,
+            markets,
+            liquidations,
         )
     except Exception:
         log.exception("levels update failed")
@@ -80,6 +103,9 @@ def _record(
     version: str,
     config_hash: str,
     atr_period: int,
+    taker_rate: Decimal,
+    markets: dict[str, tuple[Decimal, Decimal]],
+    liquidations: dict[str, tuple[Decimal, int]],
 ) -> None:
     _adopt_hour(cache, hour_candles, now_ms)
     budget = int(levels_cfg.candle_budget)
@@ -102,9 +128,53 @@ def _record(
             config_hash,
             atr_period,
             klass,
+            taker_rate,
         )
     if pairs:
         log.info("levels_fetch n=%s", len(pairs))
+    _persist_tape(
+        source, ledger, cache, coins, books, markets, liquidations, now_ms, version, config_hash
+    )
+
+
+def _persist_tape(
+    source: object,
+    ledger: Ledger,
+    cache: LevelCache,
+    coins: tuple[str, ...],
+    books: dict[str, tuple[tuple[Level, ...], tuple[Level, ...]]],
+    markets: dict[str, tuple[Decimal, Decimal]],
+    liquidations: dict[str, tuple[Decimal, int]],
+    now_ms: int,
+    version: str,
+    config_hash: str,
+) -> None:
+    maybe_rotate(ledger, now_ms)
+    backfill_one(source, ledger, coins, now_ms, version, config_hash)
+    for coin in coins:
+        for interval in ("1m", "5m"):
+            series = cache.candles.get((coin, interval))
+            if not series:
+                continue
+            upsert_candles(
+                ledger,
+                coin,
+                interval,
+                [
+                    (bar.t, s(bar.open), s(bar.high), s(bar.low), s(bar.close), s(bar.volume))
+                    for bar in series
+                ],
+                version,
+                config_hash,
+            )
+        book = books.get(coin)
+        if book is not None:
+            store_book(ledger, coin, now_ms, book[0], book[1], version, config_hash)
+        market = markets.get(coin)
+        if market is not None:
+            store_market(ledger, coin, now_ms, market[0], market[1], version, config_hash)
+    for family, (notional, prints) in liquidations.items():
+        store_liquidation(ledger, now_ms, family, notional, prints, version, config_hash)
 
 
 def _adopt_hour(cache: LevelCache, hour_candles: dict[str, list[Candle]], now_ms: int) -> None:
@@ -161,6 +231,7 @@ def _coin(
     config_hash: str,
     atr_period: int,
     klass: str,
+    taker_rate: Decimal,
 ) -> None:
     from .hold import timeframe_weight
 
@@ -190,7 +261,19 @@ def _coin(
         snapshot = _snapshot(candles, timeframe, atr_value, int(levels_cfg.slope_bars))
         if snapshot is not None:
             _insert_feature(
-                ledger, snapshot, coin, weight, klass, ts, now_ms, version, config_hash, levels_cfg
+                ledger,
+                snapshot,
+                candles,
+                cache,
+                coin,
+                weight,
+                klass,
+                ts,
+                now_ms,
+                version,
+                config_hash,
+                levels_cfg,
+                taker_rate,
             )
         touches = latest_touches(candles, timeframe, levels, atr_value, tap_atr)
         _insert_touches(ledger, touches, coin, ts, now_ms, version, config_hash, levels_cfg)
@@ -232,6 +315,8 @@ def _snapshot(candles: list[Candle], timeframe: str, atr_value: Decimal | None, 
 def _insert_feature(
     ledger: Ledger,
     snapshot: object,
+    candles: list[Candle],
+    cache: LevelCache,
     coin: str,
     weight: Decimal,
     klass: str,
@@ -240,6 +325,7 @@ def _insert_feature(
     version: str,
     config_hash: str,
     levels_cfg: LevelSettings,
+    taker_rate: Decimal,
 ) -> None:
     ledger.insert_level_feature(
         (
@@ -266,7 +352,41 @@ def _insert_feature(
             _num(snapshot.slope20),
             _num(snapshot.slope200),
             _num(snapshot.atr),
+            *_context_fields(cache, coin, candles, snapshot, levels_cfg, taker_rate),
         )
+    )
+
+
+def _context_fields(
+    cache: LevelCache,
+    coin: str,
+    candles: list[Candle],
+    snapshot: object,
+    levels_cfg: LevelSettings,
+    taker_rate: Decimal,
+) -> tuple[str, ...]:
+    price = snapshot.price
+    atr_value = snapshot.atr
+    fifty, hundred, control = round_anchors(price)
+    lookback = levels_cfg.touch_lookback_bars
+    higher: list[Decimal] = []
+    for timeframe in HIGHER.get(snapshot.timeframe, ()):
+        series = cache.candles.get((coin, timeframe))
+        if series:
+            higher.extend(emas_for(series, levels_cfg.slope_bars))
+    count, closest = higher_ema_confluence(hundred, tuple(higher), levels_cfg.confluence_pct)
+    closest_pct = None if closest is None else closest * Decimal(100)
+    return (
+        ema200_side(price, snapshot.ema200),
+        _num(atr_distance(price, fifty, atr_value)),
+        _num(atr_distance(price, hundred, atr_value)),
+        str(prior_touch_count(candles, fifty, lookback)),
+        str(prior_touch_count(candles, hundred, lookback)),
+        _num(control),
+        _num(atr_distance(price, control, atr_value)),
+        str(count),
+        _num(closest_pct),
+        _num(fee_over_atr(price, atr_value, taker_rate)),
     )
 
 
@@ -422,26 +542,3 @@ def _num(value: Decimal | None) -> str:
     if value is None:
         return ""
     return s(value)
-
-
-def cached_levels(cache: LevelCache, coin: str) -> tuple[KeyLevel, ...]:
-    return cache.latest_levels.get(coin, ())
-
-
-def level_target_stop(
-    *,
-    enabled: bool,
-    side: int,
-    entry: Decimal,
-    atr_stop: Decimal,
-    levels: tuple[KeyLevel, ...],
-    buffer: Decimal,
-) -> tuple[Decimal, Decimal | None]:
-    return stop_and_target(
-        enabled=enabled,
-        side=side,
-        entry=entry,
-        atr_stop=atr_stop,
-        levels=levels,
-        buffer=buffer,
-    )

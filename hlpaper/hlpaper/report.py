@@ -28,7 +28,9 @@ def doctor_text(cfg: Settings, kill_file: Path) -> str:
         f"leverages: {levers}",
         f"starting_equity_usd: {s(cfg.starting_equity)}",
         f"kill_file: {'present' if kill_file.is_file() else 'absent'}",
-        f"levels_orders: {'on' if cfg.levels.use_for_orders else 'off'}",
+        "levels_orders: off",
+        f"place_stop_beyond: {'on' if cfg.levels.place_stop_beyond else 'off'}",
+        f"block_into_level: {'on' if cfg.levels.block_into_level else 'off'}",
         f"hold_estimate: {cfg.levels.estimated_hold} {cfg.levels.hold_class_name}",
         "live_trading: off",
     ]
@@ -233,7 +235,7 @@ def _level_section(ledger: Ledger, cfg: Settings) -> list[str]:
         (cfg.config_version,),
     )
     lines = [
-        "level lab (logged features; use_for_orders defaults off and does not gate entries):",
+        "level lab (context only; EMA taps and round levels are not entry triggers):",
         f"  levels_version: {cfg.levels.levels_version}",
         f"  hold: {cfg.levels.estimated_hold} {cfg.levels.hold_class_name}",
         f"  lookahead_bars: {cfg.levels.lookahead_bars}",

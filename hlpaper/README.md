@@ -180,10 +180,19 @@ flat. A bucket with fewer than 30 samples is marked `too_thin`.
 
 ## Levels
 
-Multi-timeframe features are logged beside the paper books. They do not
-change entries, stops, or targets while `levels.use_for_orders` is false,
-which is the default. Turning that flag on changes stop and target placement,
-so the loader refuses it until `config_version` is no longer `2026-12-05.1`.
+A 2026-12-05 study of Hyperliquid candles found no edge in mechanical EMA
+9/20/200 taps, ETH-style 50/100 round levels, or round-plus-EMA confluence
+versus random-line and 25-mod-50 controls. Hit rates sat near 50 percent, and
+none of the headline cells stayed positive after the 0.09 percent round-trip
+taker fee once multiple testing was accounted for. 1m history from the API is
+only about 3.5 days, and that window was a sell-off. Levels are logged context.
+They are not entry triggers.
+
+Two optional risk checks exist and default off. `place_stop_beyond` moves an
+ATR stop past the nearest level instead of onto it, and resizes the trade so
+risk stays 1 percent. `block_into_level` skips an entry that is already within
+`into_level_atr` of a level in front of the trade. Either flag changes orders,
+so the loader refuses them until `config_version` is no longer `2026-12-05.1`.
 
 Timeframes from `candleSnapshot`: 1m, 5m, 15m, 30m, 1h, 4h, 1d, 1w. The 1h
 series is the one the regime filter already fetches. The others are cached.
@@ -211,9 +220,19 @@ n is under 30.
 
 The hold estimate is explicit: `estimated_hold: 4h`. Holds of `scalp_max_hold`
 (60m) or less weight 1m, 5m, and 15m. Longer holds weight 1h, 4h, 1d, and 1w.
-When orders are enabled, a stop is placed beyond the nearest level in the
-stop direction, not on the level, and the size is reduced so risk stays 1
-percent. The ATR stop is kept when it is already beyond that level.
+Each feature row also stores the side of EMA200, the distance in ATR to the
+nearest 50-grid and 100-grid, how many prior bars touched those prices, how
+many higher-timeframe EMAs sit within 0.3 percent of the 100-grid, the
+matching 25-mod-50 control level, and the round-trip fee divided by that
+timeframe's ATR. Closed and open trades store intended hold, actual hold, and
+MAE/MFE in ATR units.
+
+The process keeps its own tape because the venue only serves about the latest
+5000 candles per interval. 1m candles are kept 120 days, 5m candles 365 days,
+top-of-book snapshots 14 days, and funding, open interest, and liquidation
+notionals 120 days. Liquidation notionals are written on every cycle, including
+while a freeze is already active. A full 1m or 5m backfill is one request per
+cycle until the table holds the recent history.
 
 ## Ledger and report
 

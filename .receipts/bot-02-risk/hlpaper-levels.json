@@ -5,34 +5,28 @@
   "branch": "cursor/hlpaper-levels-42c8",
   "approved_by": "pending-human-review",
   "status": "Not approved. Pending human review.",
-  "purpose": "Add multi-timeframe EMA and key-level features to hlpaper. Order placement stays off.",
-  "rollback_plan": "Revert the commit. Paper sqlite under hlpaper/var is gitignored. The order path is unchanged while levels.use_for_orders is false.",
+  "purpose": "Keep hlpaper levels as logged context after a no-edge candle study, and store a local 1m/5m tape. Paper orders stay on the existing path.",
+  "rollback_plan": "Revert the commit. Paper sqlite under hlpaper/var is gitignored. place_stop_beyond and block_into_level stay false on config_version 2026-12-05.1.",
   "commands": [
     {
-      "cmd": "/tmp/hlvenv/bin/ruff check hlpaper",
+      "cmd": "cd /workspace && /tmp/hlvenv/bin/ruff check hlpaper && /tmp/hlvenv/bin/ruff format --check hlpaper && cd /workspace/hlpaper && /tmp/hlvenv/bin/pytest -q --tb=short",
       "exit_code": 0,
-      "id": "ruff",
-      "log": "All checks passed."
-    },
-    {
-      "cmd": "cd hlpaper && /tmp/hlvenv/bin/pytest -q",
-      "exit_code": 0,
-      "id": "pytest",
-      "log": "45 passed, including EMA distance, round grids, swings, tap outcomes, and the orders-off default."
+      "id": "ruff-pytest",
+      "log": "ruff: All checks passed. format: 46 files already formatted. pytest: 47 passed."
     }
   ],
   "claims": [
     {
-      "claim": "ruff check on hlpaper exited 0.",
+      "claim": "ruff check and ruff format --check on hlpaper exited 0.",
       "evidence_command_index": 0
     },
     {
-      "claim": "The hlpaper pytest suite exited 0, covering EMA/ATR distance, round-number scaling, swing detection, and pump versus dump tagging.",
-      "evidence_command_index": 1
+      "claim": "The hlpaper pytest suite exited 0 (47 passed), including stop-beyond, the into-level skip, the 25-mod-50 control, fee-to-ATR, and tape rotation.",
+      "evidence_command_index": 0
     }
   ],
   "unverified": [
-    "The 16-minute public-API process exit code was not retained after the session ended. The log shows cycles from 2026-12-05T16:27:28Z through 16:42:28Z, level features on all eight timeframes, and no ERROR lines.",
-    "Backtest results for EMA and round-level reactions were not supplied with this request."
+    "The short public-API process exit code was not retained after the tmux session ended. The log shows cycles at 2026-12-05T16:56:01Z and 16:57:01Z, liquidation tape rows for BTC-USDT, ETH-USDT, and SOL-USDT, 1m candles for five coins, and no ERROR lines. The 5m backfill had not started; it runs one request per cycle after a coin's 1m tape reaches 1000 bars.",
+    "Desk gate G-1 will not attribute this branch: the name is cursor/hlpaper-levels-42c8, and CI overlays main's ownership.yaml until the hlpaper rule is on main."
   ]
 }

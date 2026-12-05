@@ -9,13 +9,16 @@ import pytest
 
 from hlpaper.config import load_settings
 from hlpaper.indicators import ema
+from hlpaper.ledger import Ledger
+from hlpaper.levels.context import fee_over_atr, into_level, round_anchors
 from hlpaper.levels.feed import LevelCache, due_fetches
 from hlpaper.levels.hold import hold_class, parse_duration, timeframe_weight
 from hlpaper.levels.math import ema_series, ema_snapshot, stack_order
-from hlpaper.levels.orders import stop_and_target
+from hlpaper.levels.orders import stop_beyond
 from hlpaper.levels.outcomes import tag_outcome
 from hlpaper.levels.scan import marked_levels
 from hlpaper.levels.structure import round_levels, round_steps, swing_levels
+from hlpaper.levels.tape import rotate, upsert_candles
 from hlpaper.levels.types import KeyLevel
 from hlpaper.models import Candle
 from tests.support import ROOT
@@ -105,7 +108,7 @@ def test_stop_stays_put_until_orders_are_enabled() -> None:
         KeyLevel("swing_low", Decimal(96), "1h"),
         KeyLevel("round_coarse", Decimal(110), "1h"),
     )
-    off, target = stop_and_target(
+    off = stop_beyond(
         enabled=False,
         side=1,
         entry=Decimal(100),
@@ -114,8 +117,7 @@ def test_stop_stays_put_until_orders_are_enabled() -> None:
         buffer=Decimal("0.2"),
     )
     assert off == Decimal(97)
-    assert target is None
-    on, target = stop_and_target(
+    on = stop_beyond(
         enabled=True,
         side=1,
         entry=Decimal(100),
@@ -124,7 +126,52 @@ def test_stop_stays_put_until_orders_are_enabled() -> None:
         buffer=Decimal("0.2"),
     )
     assert on == Decimal("95.8")
-    assert target == Decimal(110)
+
+
+def test_round_control_and_fee_ratio() -> None:
+    fifty, hundred, control = round_anchors(Decimal(1600))
+    assert fifty == Decimal(1600)
+    assert hundred == Decimal(1600)
+    assert control == Decimal(1625)
+    assert fee_over_atr(Decimal(100), Decimal(1), Decimal("0.00045")) == Decimal("0.09")
+    assert (
+        into_level(
+            enabled=False,
+            side=1,
+            entry=Decimal(100),
+            atr_value=Decimal(1),
+            levels=(Decimal("100.2"),),
+            max_atr=Decimal("0.25"),
+        )
+        is False
+    )
+    assert (
+        into_level(
+            enabled=True,
+            side=1,
+            entry=Decimal(100),
+            atr_value=Decimal(1),
+            levels=(Decimal("100.2"),),
+            max_atr=Decimal("0.25"),
+        )
+        is True
+    )
+
+
+def test_tape_keeps_recent_1m_and_drops_old_rows(tmp_path: Path) -> None:
+    cfg = load_settings(ROOT / "config" / "default.yaml")
+    ledger = Ledger(tmp_path / "tape.sqlite", cfg.config_version, cfg.config_hash)
+    upsert_candles(
+        ledger,
+        "ETH",
+        "1m",
+        [(1_000, "1", "1", "1", "1", "1"), (2_000_000_000_000, "2", "2", "2", "2", "2")],
+        cfg.config_version,
+        cfg.config_hash,
+    )
+    rotate(ledger, 2_000_000_000_000)
+    left = ledger.query("SELECT t FROM tape_candles ORDER BY t")
+    assert [row["t"] for row in left] == [2_000_000_000_000]
 
 
 def test_fetch_budget_skips_a_fresh_higher_timeframe() -> None:
@@ -148,7 +195,8 @@ def test_cluster_is_marked_without_a_tap() -> None:
 def test_default_config_keeps_level_orders_off() -> None:
     cfg = load_settings(ROOT / "config" / "default.yaml")
     assert cfg.config_version == "2026-12-05.1"
-    assert cfg.levels.use_for_orders is False
+    assert cfg.levels.place_stop_beyond is False
+    assert cfg.levels.block_into_level is False
     assert cfg.levels.hold_class_name == "swing"
     assert cfg.levels.estimated_hold == "4h"
 
@@ -156,6 +204,7 @@ def test_default_config_keeps_level_orders_off() -> None:
 def test_enabling_orders_on_the_baseline_version_is_refused(tmp_path: Path) -> None:
     text = (ROOT / "config" / "default.yaml").read_text(encoding="utf-8")
     path = tmp_path / "on.yaml"
-    path.write_text(text.replace("use_for_orders: false", "use_for_orders: true"), encoding="utf-8")
+    edited = text.replace("place_stop_beyond: false", "place_stop_beyond: true")
+    path.write_text(edited, encoding="utf-8")
     with pytest.raises(ValueError, match="bump config_version"):
         load_settings(path)

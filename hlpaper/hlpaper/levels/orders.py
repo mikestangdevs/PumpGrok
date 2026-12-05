@@ -1,4 +1,9 @@
-"""Optional stop and target placement. Off unless levels.use_for_orders is set."""
+"""Optional risk context. Levels never open a trade and never set a target.
+
+`place_stop_beyond` may move an ATR stop past the nearest level. It does not
+choose the side. `block_into_level` may skip an entry that is already into a
+level. Both default off and require a new config_version.
+"""
 
 from __future__ import annotations
 
@@ -11,7 +16,7 @@ from ..sizing import build_plan
 from .types import KeyLevel
 
 
-def stop_and_target(
+def stop_beyond(
     *,
     enabled: bool,
     side: int,
@@ -19,18 +24,17 @@ def stop_and_target(
     atr_stop: Decimal,
     levels: tuple[KeyLevel, ...],
     buffer: Decimal,
-) -> tuple[Decimal, Decimal | None]:
-    """Return `(stop, target)`. Disabled calls return the ATR stop and no target.
+) -> Decimal:
+    """Place the stop beyond the nearest level, or keep the ATR stop.
 
-    A long stop is placed below the nearest support, not on it. A short stop
-    is placed above the nearest resistance. The ATR stop is kept when it is
-    already beyond that level.
+    A long stop is below support. A short stop is above resistance. The ATR
+    stop is kept when it is already past that level.
     """
     if not enabled or buffer <= 0 or side not in (1, -1):
-        return atr_stop, None
+        return atr_stop
     if side == 1:
-        return _long(entry, atr_stop, levels, buffer)
-    return _short(entry, atr_stop, levels, buffer)
+        return _long_stop(entry, atr_stop, levels, buffer)
+    return _short_stop(entry, atr_stop, levels, buffer)
 
 
 def adjusted_plan(
@@ -44,9 +48,9 @@ def adjusted_plan(
     tiers: tuple[Tier, ...],
     cash: Decimal,
     cfg: Settings,
-) -> tuple[Plan | None, Decimal | None, str]:
-    """Resize a plan when the stop must sit beyond a key level."""
-    new_stop, target = stop_and_target(
+) -> tuple[Plan | None, str]:
+    """Resize so a wider stop still risks the same fraction of equity."""
+    new_stop = stop_beyond(
         enabled=True,
         side=side,
         entry=plan.vwap,
@@ -55,49 +59,42 @@ def adjusted_plan(
         buffer=buffer,
     )
     if new_stop == plan.stop:
-        return plan, target, "open"
+        return plan, "open"
     old = abs(plan.vwap - plan.stop)
     dist = abs(plan.vwap - new_stop)
     if old <= 0 or dist <= 0:
-        return None, None, "level_stop"
+        return None, "level_stop"
     qty = floor_size(plan.qty * old / dist, sz_decimals)
     if qty <= 0:
-        return None, None, "level_stop"
-    built, why = build_plan(side, plan.vwap, qty, new_stop, leverage, tiers, cash, cfg)
-    return built, target, why
+        return None, "level_stop"
+    return build_plan(side, plan.vwap, qty, new_stop, leverage, tiers, cash, cfg)
 
 
-def _long(
+def _long_stop(
     entry: Decimal,
     atr_stop: Decimal,
     levels: tuple[KeyLevel, ...],
     buffer: Decimal,
-) -> tuple[Decimal, Decimal | None]:
+) -> Decimal:
     supports = [level.price for level in levels if level.price < entry]
-    targets = [level.price for level in levels if level.price > entry]
-    target = min(targets) if targets else None
     if not supports:
-        return atr_stop, target
+        return atr_stop
     beyond = max(supports) - buffer
-    if beyond <= 0:
-        return atr_stop, target
-    if atr_stop > beyond:
-        return beyond, target
-    return atr_stop, target
+    if beyond <= 0 or atr_stop <= beyond:
+        return atr_stop
+    return beyond
 
 
-def _short(
+def _short_stop(
     entry: Decimal,
     atr_stop: Decimal,
     levels: tuple[KeyLevel, ...],
     buffer: Decimal,
-) -> tuple[Decimal, Decimal | None]:
+) -> Decimal:
     resistances = [level.price for level in levels if level.price > entry]
-    targets = [level.price for level in levels if level.price < entry]
-    target = max(targets) if targets else None
     if not resistances:
-        return atr_stop, target
+        return atr_stop
     beyond = min(resistances) + buffer
-    if atr_stop < beyond:
-        return beyond, target
-    return atr_stop, target
+    if atr_stop >= beyond:
+        return atr_stop
+    return beyond

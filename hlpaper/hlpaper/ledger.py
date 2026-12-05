@@ -142,6 +142,63 @@ CREATE TABLE IF NOT EXISTS price_ticks (
   coin TEXT NOT NULL,
   mark TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS trade_paths (
+  id INTEGER PRIMARY KEY,
+  variant INTEGER NOT NULL,
+  coin TEXT NOT NULL,
+  side TEXT NOT NULL,
+  opened_ms INTEGER NOT NULL,
+  closed_ms INTEGER NOT NULL,
+  intended_hold_s INTEGER NOT NULL,
+  actual_hold_s INTEGER NOT NULL,
+  mae_atr TEXT NOT NULL,
+  mfe_atr TEXT NOT NULL,
+  status TEXT NOT NULL,
+  config_version TEXT NOT NULL,
+  config_hash TEXT NOT NULL,
+  levels_version TEXT NOT NULL,
+  UNIQUE (variant, coin, opened_ms)
+);
+CREATE TABLE IF NOT EXISTS tape_candles (
+  coin TEXT NOT NULL,
+  interval TEXT NOT NULL,
+  t INTEGER NOT NULL,
+  o TEXT NOT NULL,
+  h TEXT NOT NULL,
+  l TEXT NOT NULL,
+  c TEXT NOT NULL,
+  v TEXT NOT NULL,
+  config_version TEXT NOT NULL,
+  config_hash TEXT NOT NULL,
+  PRIMARY KEY (coin, interval, t)
+);
+CREATE TABLE IF NOT EXISTS tape_books (
+  id INTEGER PRIMARY KEY,
+  ts_ms INTEGER NOT NULL,
+  coin TEXT NOT NULL,
+  bids TEXT NOT NULL,
+  asks TEXT NOT NULL,
+  config_version TEXT NOT NULL,
+  config_hash TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS tape_market (
+  coin TEXT NOT NULL,
+  ts_ms INTEGER NOT NULL,
+  funding TEXT NOT NULL,
+  open_interest TEXT NOT NULL,
+  config_version TEXT NOT NULL,
+  config_hash TEXT NOT NULL,
+  PRIMARY KEY (coin, ts_ms)
+);
+CREATE TABLE IF NOT EXISTS tape_liquidations (
+  id INTEGER PRIMARY KEY,
+  ts_ms INTEGER NOT NULL,
+  family TEXT NOT NULL,
+  notional TEXT NOT NULL,
+  prints INTEGER NOT NULL,
+  config_version TEXT NOT NULL,
+  config_hash TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS marks (
   coin TEXT PRIMARY KEY,
   mark TEXT NOT NULL,
@@ -174,7 +231,17 @@ CREATE TABLE IF NOT EXISTS level_features (
   slope9 TEXT NOT NULL,
   slope20 TEXT NOT NULL,
   slope200 TEXT NOT NULL,
-  atr TEXT NOT NULL
+  atr TEXT NOT NULL,
+  ema200_side TEXT NOT NULL,
+  dist50_atr TEXT NOT NULL,
+  dist100_atr TEXT NOT NULL,
+  touches50 TEXT NOT NULL,
+  touches100 TEXT NOT NULL,
+  control_px TEXT NOT NULL,
+  control_dist_atr TEXT NOT NULL,
+  htf_conf_n TEXT NOT NULL,
+  htf_conf_pct TEXT NOT NULL,
+  fee_to_atr TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS level_events (
   id INTEGER PRIMARY KEY,
@@ -211,6 +278,28 @@ CREATE TABLE IF NOT EXISTS level_outcomes (
 """
 
 
+_LEVEL_FEATURE_ADDS = (
+    "ema200_side",
+    "dist50_atr",
+    "dist100_atr",
+    "touches50",
+    "touches100",
+    "control_px",
+    "control_dist_atr",
+    "htf_conf_n",
+    "htf_conf_pct",
+    "fee_to_atr",
+)
+
+
+def _migrate_level_features(conn: sqlite3.Connection) -> None:
+    """Old ledgers created the feature table before the context columns existed."""
+    have = {str(row[1]) for row in conn.execute("PRAGMA table_info(level_features)")}
+    for column in _LEVEL_FEATURE_ADDS:
+        if column not in have:
+            conn.execute(f"ALTER TABLE level_features ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
+
+
 class Ledger:
     def __init__(self, path: Path, version: str, config_hash: str) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -222,6 +311,7 @@ class Ledger:
         self.conn.execute("PRAGMA journal_mode=WAL")
         self.conn.execute("PRAGMA busy_timeout=5000")
         self.conn.executescript(SCHEMA)
+        _migrate_level_features(self.conn)
         self.conn.commit()
 
     def close(self) -> None:
@@ -394,8 +484,13 @@ class Ledger:
             INSERT INTO level_features (
               ts, ts_ms, config_version, config_hash, levels_version, coin, timeframe,
               hold_class, weight, ema9, ema20, ema200, dist9_pct, dist20_pct, dist200_pct,
-              dist9_atr, dist20_atr, dist200_atr, stack, slope9, slope20, slope200, atr
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              dist9_atr, dist20_atr, dist200_atr, stack, slope9, slope20, slope200, atr,
+              ema200_side, dist50_atr, dist100_atr, touches50, touches100,
+              control_px, control_dist_atr, htf_conf_n, htf_conf_pct, fee_to_atr
+            ) VALUES (
+              ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+              ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+            )
             """,
             values,
         )
@@ -418,6 +513,23 @@ class Ledger:
               ts, ts_ms, config_version, config_hash, levels_version, coin, timeframe,
               level_type, level_px, side, outcome, lookahead_bars, event_key
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            values,
+        )
+
+    def upsert_trade_path(self, values: tuple[object, ...]) -> None:
+        self.conn.execute(
+            """
+            INSERT INTO trade_paths (
+              variant, coin, side, opened_ms, closed_ms, intended_hold_s, actual_hold_s,
+              mae_atr, mfe_atr, status, config_version, config_hash, levels_version
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(variant, coin, opened_ms) DO UPDATE SET
+              closed_ms = excluded.closed_ms,
+              actual_hold_s = excluded.actual_hold_s,
+              mae_atr = excluded.mae_atr,
+              mfe_atr = excluded.mfe_atr,
+              status = excluded.status
             """,
             values,
         )

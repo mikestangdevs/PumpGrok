@@ -67,8 +67,12 @@ promotion:
   min_closed_trades: 100
   max_drawdown_fraction_of_start: "0.15"
 levels:
-  levels_version: "2026-12-05.L1"
-  use_for_orders: false
+  levels_version: "2026-12-05.L2"
+  place_stop_beyond: false
+  block_into_level: false
+  into_level_atr: "0.25"
+  touch_lookback_bars: 20
+  confluence_pct: "0.003"
   estimated_hold: "4h"
   scalp_max_hold: "60m"
   lookahead_bars: 6

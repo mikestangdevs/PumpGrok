@@ -16,10 +16,14 @@ from .levels.hold import ORDERS_BASELINE_VERSION, hold_class, parse_duration
 
 @dataclass(frozen=True)
 class LevelSettings:
-    """Feature layer. `use_for_orders` is off unless a new config_version says otherwise."""
+    """Feature layer. Stop and into-level checks stay off on the baseline version."""
 
     levels_version: str
-    use_for_orders: bool
+    place_stop_beyond: bool
+    block_into_level: bool
+    into_level_atr: Decimal
+    touch_lookback_bars: int
+    confluence_pct: Decimal
     estimated_hold: str
     estimated_hold_seconds: int
     scalp_max_seconds: int
@@ -186,7 +190,9 @@ def _build(raw: dict[str, object], digest: str, path: Path) -> Settings:
 def _trading_digest(raw: dict[str, object]) -> str:
     """Hash order-affecting config. Include levels only when they move stops."""
     levels = raw.get("levels")
-    use_orders = isinstance(levels, dict) and bool(levels.get("use_for_orders"))
+    use_orders = isinstance(levels, dict) and (
+        bool(levels.get("place_stop_beyond")) or bool(levels.get("block_into_level"))
+    )
     body = dict(raw)
     if not use_orders:
         body.pop("levels", None)
@@ -205,14 +211,19 @@ def _level_settings(raw: dict[str, object]) -> LevelSettings:
     block = raw.get("levels")
     if not isinstance(block, dict):
         raise ValueError("levels must be a mapping")
-    use_orders = bool(block.get("use_for_orders"))
-    if use_orders and str(raw.get("config_version")) == ORDERS_BASELINE_VERSION:
-        raise ValueError("levels.use_for_orders changes stops and targets; bump config_version")
+    place_stop = bool(block.get("place_stop_beyond"))
+    block_into = bool(block.get("block_into_level"))
+    if (place_stop or block_into) and str(raw.get("config_version")) == ORDERS_BASELINE_VERSION:
+        raise ValueError("level risk flags change orders; bump config_version")
     hold_seconds = parse_duration(str(block["estimated_hold"]))
     scalp_seconds = parse_duration(str(block["scalp_max_hold"]))
     return LevelSettings(
         levels_version=str(block["levels_version"]),
-        use_for_orders=use_orders,
+        place_stop_beyond=place_stop,
+        block_into_level=block_into,
+        into_level_atr=d(block.get("into_level_atr", "0.25")),
+        touch_lookback_bars=int(str(block.get("touch_lookback_bars", 20))),
+        confluence_pct=d(block.get("confluence_pct", "0.003")),
         estimated_hold=str(block["estimated_hold"]),
         estimated_hold_seconds=hold_seconds,
         scalp_max_seconds=scalp_seconds,

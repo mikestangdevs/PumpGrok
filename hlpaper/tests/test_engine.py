@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
 from decimal import Decimal
 from pathlib import Path
 
@@ -92,6 +93,11 @@ def test_liquidation_wave_blocks_entries(tmp_path: Path) -> None:
     assert reasons
     assert all("liq_freeze" in reason for reason in reasons)
     assert app.ledger.query("SELECT * FROM trades") == []
+    first = app.ledger.query("SELECT COUNT(*) AS n FROM tape_liquidations")[0]["n"]
+    assert first >= 1
+    run_cycle(app, NOW + timedelta(seconds=60))
+    second = app.ledger.query("SELECT COUNT(*) AS n FROM tape_liquidations")[0]["n"]
+    assert second > first
 
 
 def test_kill_file_flattens_on_the_next_cycle(tmp_path: Path) -> None:
