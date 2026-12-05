@@ -14,6 +14,7 @@ from pathlib import Path
 from .config import Settings, load_settings
 from .engine import boot, run_loop
 from .ledger import Ledger
+from .macro import status_lines
 from .net import PublicClient
 from .report import doctor_text, render_report, render_status
 
@@ -93,7 +94,11 @@ def _report(cfg: Settings, path: Path) -> int:
 def _status_text(cfg: Settings, path: Path, kill_file: Path) -> str:
     today = datetime.now(UTC).strftime("%Y-%m-%d")
     if not path.exists():
-        return f"ledger: missing\ntoday: {today}\ntoday_trades: 0\nhalt: clear\nlive_trading: off\n"
+        macro = "\n".join(status_lines(cfg.macro_events, datetime.now(UTC)))
+        return (
+            f"ledger: missing\ntoday: {today}\ntoday_trades: 0\nhalt: clear\n"
+            f"{macro}\nlive_trading: off\n"
+        )
     ledger = Ledger(path, cfg.config_version, cfg.config_hash)
     try:
         return render_status(ledger, cfg, kill_file, today)

@@ -1,4 +1,4 @@
-config_version: "2026-12-05.2"
+config_version: "2026-12-05.3"
 starting_equity_usd: "10000"
 loop_seconds: 60
 request_gap_seconds: "0.2"
@@ -51,6 +51,8 @@ liquidation_freeze:
     - BTC-USDT
     - ETH-USDT
     - SOL-USDT
+macro_freeze:
+  calendar: macro_calendar.yaml
 whales:
   enabled: true
   count: 12

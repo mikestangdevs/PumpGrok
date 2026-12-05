@@ -73,7 +73,7 @@ Leverage is not silently lowered.
 ## Strategy
 
 This is a starting idea. It is config-driven and unproven. Defaults live in
-`config/default.yaml` (`config_version: 2026-12-05.2`). Bump
+`config/default.yaml` (`config_version: 2026-12-05.3`). Bump
 `config_version` when the numbers change. If the file bytes change under the
 same version, the process logs a warning.
 
@@ -90,6 +90,10 @@ Each cycle, on 1h candles:
   negative rate. With no prior open-interest sample, extreme funding alone
   blocks. Falling open interest does not block.
 - Liquidation freeze: see below. It blocks new entries only.
+- Macro freeze: no new entries from 60 minutes before a CPI release or an
+  FOMC statement through 60 minutes after, on every coin and every leverage
+  book. Open positions keep their stops. NFP is logged as `event_tag=NFP`
+  and does not block. Dates are in `config/macro_calendar.yaml`.
 
 An open position is closed when the mark crosses its stop, when the mark
 crosses its liquidation price, when isolated margin is inside maintenance,
@@ -201,7 +205,7 @@ ATR stop past the nearest level instead of onto it, and resizes the trade so
 risk stays 1 percent. `block_into_level` skips an entry that is already within
 `into_level_atr` of a level in front of the trade. Either flag changes orders,
 The loader refuses either flag while `config_version` is `2026-12-05.1`.
-This file is `2026-12-05.2` because the universe changed. Both flags stay off.
+This file is `2026-12-05.3`. Both flags stay off.
 
 Timeframes from `candleSnapshot`: 1m, 5m, 15m, 30m, 1h, 4h, 1d, 1w. The 1h
 series is the one the regime filter already fetches. The others are cached.

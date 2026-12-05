@@ -8,6 +8,7 @@ from pathlib import Path
 
 from hlpaper.engine import boot, run_cycle
 from hlpaper.ledger import SCHEMA, Ledger
+from hlpaper.macro import MacroEvent
 from tests.support import NOW, FakeSource, book_payload, candle_rows, meta_payload, settings
 
 
@@ -152,3 +153,56 @@ def test_hash_drift_warns(tmp_path: Path, caplog) -> None:
     with caplog.at_level(logging.WARNING):
         note_config_hash(ledger, cfg.config_version, "def")
     assert "bump config_version" in caplog.text
+
+
+def _quiet_cfg(**overrides: object):
+    return settings(
+        universe=("BTC",),
+        freeze_enabled=False,
+        whales_enabled=False,
+        range_block_fraction=Decimal(0),
+        quiet_volume_ratio=Decimal(0),
+        **overrides,
+    )
+
+
+def test_macro_freeze_blocks_entries_and_keeps_the_open_stop(tmp_path: Path) -> None:
+    cfg = _quiet_cfg(macro_events=())
+    ledger = Ledger(tmp_path / "book.sqlite", cfg.config_version, cfg.config_hash)
+    app = boot(cfg, FakeSource(), ledger, tmp_path / "KILL")
+    run_cycle(app, NOW)
+    stops = {
+        lev: book.positions["BTC"].stop
+        for lev, book in app.books.items()
+        if "BTC" in book.positions
+    }
+    assert len(stops) == 3
+    later = NOW + timedelta(minutes=30)
+    app.cfg = _quiet_cfg(macro_events=(MacroEvent("FOMC", later, True),))
+    run_cycle(app, later)
+    assert app.ledger.query("SELECT * FROM trades WHERE action = 'close'") == []
+    for lev, book in app.books.items():
+        assert book.positions["BTC"].stop == stops[lev]
+    reasons = [
+        row["reason"]
+        for row in app.ledger.query("SELECT reason FROM variant_actions")
+        if "macro_freeze" in str(row["reason"])
+    ]
+    assert reasons == ["filter:macro_freeze:FOMC"] * 3
+    tagged = app.ledger.query("SELECT event_tag, entry_bias FROM decisions ORDER BY id")
+    assert tagged[-1]["event_tag"] == "FOMC"
+    assert tagged[-1]["entry_bias"] == "flat"
+
+
+def test_nfp_is_logged_and_does_not_block(tmp_path: Path) -> None:
+    cfg = _quiet_cfg(macro_events=(MacroEvent("NFP", NOW, False),))
+    ledger = Ledger(tmp_path / "book.sqlite", cfg.config_version, cfg.config_hash)
+    app = boot(cfg, FakeSource(), ledger, tmp_path / "KILL")
+    run_cycle(app, NOW)
+    assert app.ledger.query("SELECT * FROM trades WHERE action = 'open'")
+    reasons = app.ledger.query("SELECT reasons, event_tag, entry_bias FROM decisions")
+    assert reasons[0]["event_tag"] == "NFP"
+    assert reasons[0]["entry_bias"] == "long"
+    assert "macro_freeze" not in str(reasons[0]["reasons"])
+    skips = app.ledger.query("SELECT reason FROM variant_actions WHERE action = 'skip'")
+    assert all("macro_freeze" not in str(row["reason"]) for row in skips)

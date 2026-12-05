@@ -30,7 +30,8 @@ CREATE TABLE IF NOT EXISTS decisions (
   mark TEXT NOT NULL,
   atr TEXT NOT NULL,
   range_pos TEXT NOT NULL,
-  reasons TEXT NOT NULL
+  reasons TEXT NOT NULL,
+  event_tag TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS variant_actions (
   id INTEGER PRIMARY KEY,
@@ -292,6 +293,13 @@ _LEVEL_FEATURE_ADDS = (
 )
 
 
+def _migrate_decisions(conn: sqlite3.Connection) -> None:
+    """Old ledgers recorded filter rows before event_tag existed."""
+    have = {str(row[1]) for row in conn.execute("PRAGMA table_info(decisions)")}
+    if "event_tag" not in have:
+        conn.execute("ALTER TABLE decisions ADD COLUMN event_tag TEXT NOT NULL DEFAULT ''")
+
+
 def _migrate_level_features(conn: sqlite3.Connection) -> None:
     """Old ledgers created the feature table before the context columns existed."""
     have = {str(row[1]) for row in conn.execute("PRAGMA table_info(level_features)")}
@@ -312,6 +320,7 @@ class Ledger:
         self.conn.execute("PRAGMA busy_timeout=5000")
         self.conn.executescript(SCHEMA)
         _migrate_level_features(self.conn)
+        _migrate_decisions(self.conn)
         self.conn.commit()
 
     def close(self) -> None:
@@ -349,8 +358,8 @@ class Ledger:
             INSERT INTO decisions (
               ts, ts_ms, config_version, config_hash, coin, trend, entry_bias,
               quiet, crowded, extended, liq_freeze, funding, open_interest,
-              mark, atr, range_pos, reasons
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              mark, atr, range_pos, reasons, event_tag
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             values,
         )

@@ -165,7 +165,7 @@ def test_doctor_accepts_config_after_the_command(capsys) -> None:
     code = main(["doctor", "--config", str(ROOT / "config" / "default.yaml")])
     assert code == 0
     out = capsys.readouterr().out
-    assert "2026-12-05.2" in out
+    assert "2026-12-05.3" in out
     assert "HYPE" in out
     assert "XRP" in out
 

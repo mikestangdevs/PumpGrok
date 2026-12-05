@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import bisect
+from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 
 from .config import Settings
 from .decimals import ZERO, d, s
 from .ledger import Ledger
+from .macro import status_lines
 
 _US_NOTE = (
     "Hyperliquid's terms likely exclude US persons. Any live step needs a separate "
@@ -63,7 +65,13 @@ def render_report(ledger: Ledger, cfg: Settings) -> str:
     return "\n".join(lines) + "\n"
 
 
-def render_status(ledger: Ledger, cfg: Settings, kill_file: Path, today: str) -> str:
+def render_status(
+    ledger: Ledger,
+    cfg: Settings,
+    kill_file: Path,
+    today: str,
+    now: datetime | None = None,
+) -> str:
     lines = [
         f"config_version: {cfg.config_version}",
         f"kill_file: {'present' if kill_file.is_file() else 'absent'}",
@@ -86,6 +94,8 @@ def render_status(ledger: Ledger, cfg: Settings, kill_file: Path, today: str) ->
     lines.append(f"today_trades: {total_today}")
     lines.append(f"realized_pnl_usd: {s(total_realized)}")
     lines.append(f"unrealized_pnl_usd: {s(total_unreal)}")
+    moment = now if now is not None else datetime.now(UTC)
+    lines.extend(status_lines(cfg.macro_events, moment))
     lines.append("live_trading: off")
     return "\n".join(lines) + "\n"
 

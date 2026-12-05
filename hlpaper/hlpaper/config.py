@@ -12,6 +12,7 @@ import yaml
 
 from .decimals import d
 from .levels.hold import ORDERS_BASELINE_VERSION, hold_class, parse_duration
+from .macro import MacroEvent, digest_rows, load_calendar
 
 
 @dataclass(frozen=True)
@@ -94,6 +95,7 @@ class Settings:
     promotion_min_trades: int
     promotion_max_drawdown: Decimal
     levels: LevelSettings
+    macro_events: tuple[MacroEvent, ...]
 
 
 def load_settings(path: Path) -> Settings:
@@ -103,8 +105,9 @@ def load_settings(path: Path) -> Settings:
         raise ValueError("config must be a mapping")
     if "mode" in raw or "enable_live" in raw:
         raise ValueError("config cannot set a trading mode; this process is paper-only")
-    digest = _trading_digest(raw)
-    cfg = _build(raw, digest, path)
+    events = _load_macro(raw, path)
+    digest = _trading_digest(raw, events)
+    cfg = _build(raw, digest, path, events)
     _validate(cfg)
     return cfg
 
@@ -123,7 +126,25 @@ def _map(raw: dict[str, object], key: str) -> dict[str, object]:
     return value
 
 
-def _build(raw: dict[str, object], digest: str, path: Path) -> Settings:
+def _load_macro(raw: dict[str, object], path: Path) -> tuple[MacroEvent, ...]:
+    block = raw.get("macro_freeze")
+    if not isinstance(block, dict):
+        raise ValueError("macro_freeze must be a mapping")
+    name = block.get("calendar")
+    if not isinstance(name, str) or not name:
+        raise ValueError("macro_freeze.calendar must be a file name")
+    calendar = path.parent / name
+    if not calendar.is_file():
+        raise ValueError(f"macro calendar missing: {name}")
+    return load_calendar(calendar)
+
+
+def _build(
+    raw: dict[str, object],
+    digest: str,
+    path: Path,
+    events: tuple[MacroEvent, ...],
+) -> Settings:
     fees = _map(raw, "fees")
     risk = _map(raw, "risk")
     regime = _map(raw, "regime")
@@ -184,10 +205,11 @@ def _build(raw: dict[str, object], digest: str, path: Path) -> Settings:
         promotion_min_trades=int(str(promo["min_closed_trades"])),
         promotion_max_drawdown=d(promo["max_drawdown_fraction_of_start"]),
         levels=_level_settings(raw),
+        macro_events=events,
     )
 
 
-def _trading_digest(raw: dict[str, object]) -> str:
+def _trading_digest(raw: dict[str, object], events: tuple[MacroEvent, ...]) -> str:
     """Hash order-affecting config. Include levels only when they move stops."""
     levels = raw.get("levels")
     use_orders = isinstance(levels, dict) and (
@@ -196,6 +218,7 @@ def _trading_digest(raw: dict[str, object]) -> str:
     body = dict(raw)
     if not use_orders:
         body.pop("levels", None)
+    body["macro_events_utc"] = digest_rows(events)
     payload = json.dumps(body, sort_keys=True, default=str)
     return hashlib.sha256(payload.encode()).hexdigest()
 

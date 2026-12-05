@@ -25,6 +25,7 @@ from .levels.feed import LevelCache
 from .levels.orders import adjusted_plan
 from .levels.run import record_levels
 from .liquidations import liquidation_notional, okx_url
+from .macro import apply_macro, skip_reason
 from .margin import liquidation_price
 from .models import Assessment, Asset, Book, Candle, Level, Position
 from .parse import (
@@ -252,13 +253,17 @@ def _coin_states(
         if not candles:
             log.warning("stale coin=%s candles unavailable", asset.name)
             continue
-        view = assess(
-            candles,
-            asset.funding,
-            asset.open_interest,
-            app.prev_oi.get(asset.name),
-            freeze,
-            app.cfg,
+        view = apply_macro(
+            assess(
+                candles,
+                asset.funding,
+                asset.open_interest,
+                app.prev_oi.get(asset.name),
+                freeze,
+                app.cfg,
+            ),
+            app.cfg.macro_events,
+            datetime.fromtimestamp(now_ms / 1000, UTC),
         )
         bids: tuple[Level, ...] = ()
         asks: tuple[Level, ...] = ()
@@ -323,7 +328,7 @@ def _record_filter(
     reason_text = ",".join(view.reasons) if view.reasons else "none"
     log.info(
         "filter coin=%s trend=%s entry=%s quiet=%s crowded=%s extended=%s freeze=%s "
-        "funding=%s oi=%s mark=%s atr=%s range=%s reasons=%s",
+        "funding=%s oi=%s mark=%s atr=%s range=%s reasons=%s event_tag=%s",
         asset.name,
         view.trend,
         view.entry,
@@ -337,6 +342,7 @@ def _record_filter(
         atr_text,
         range_text,
         reason_text,
+        view.event_tag or "none",
     )
     version, config_hash = app.cfg.config_version, app.cfg.config_hash
     app.ledger.insert_decision(
@@ -358,6 +364,7 @@ def _record_filter(
             atr_text,
             range_text,
             reason_text,
+            view.event_tag,
         )
     )
 
@@ -579,7 +586,7 @@ def _one_entry(
     marks: dict[str, Decimal],
 ) -> None:
     if state.view.entry not in ("long", "short"):
-        _action(app, leverage, state.asset.name, "skip", _filter_reason(state.view), ts, now_ms)
+        _action(app, leverage, state.asset.name, "skip", skip_reason(state.view), ts, now_ms)
         return
     blocked = _entry_blocked(app, book, state.asset.name)
     if blocked:
@@ -762,12 +769,6 @@ def _update_levels(app: App, states: list[CoinState], now_ms: int, ts: str) -> N
         },
         liquidations=app.liq_families,
     )
-
-
-def _filter_reason(view: Assessment) -> str:
-    if view.reasons:
-        return "filter:" + ",".join(view.reasons)
-    return "filter:flat"
 
 
 def _entry_blocked(app: App, book: Book, coin: str) -> str:

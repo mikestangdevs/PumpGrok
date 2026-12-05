@@ -68,6 +68,7 @@ class Assessment:
     atr: Decimal | None
     range_pos: Decimal | None
     reasons: tuple[str, ...]
+    event_tag: str = ""
 
 
 @dataclass

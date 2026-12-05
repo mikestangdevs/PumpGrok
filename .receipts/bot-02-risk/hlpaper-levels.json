@@ -5,27 +5,27 @@
   "branch": "cursor/hlpaper-levels-42c8",
   "approved_by": "pending-human-review",
   "status": "Not approved. Pending human review.",
-  "purpose": "Add HYPE and XRP to the paper universe, bump config_version to 2026-12-05.2, and fix the systemd ExecStart path and flag order.",
-  "rollback_plan": "Revert the commit. Paper sqlite under hlpaper/var is gitignored. place_stop_beyond and block_into_level stay false.",
+  "purpose": "Add a paper CPI/FOMC entry freeze from a checked-in calendar. config_version is 2026-12-05.3. NFP is logged and does not gate.",
+  "rollback_plan": "Revert the commit. Paper sqlite under hlpaper/var is gitignored. Open positions are not flattened by this gate.",
   "commands": [
     {
-      "cmd": "cd /workspace && /tmp/hlvenv/bin/ruff check hlpaper && /tmp/hlvenv/bin/ruff format hlpaper && cd /workspace/hlpaper && /tmp/hlvenv/bin/pytest -q --tb=short",
+      "cmd": "cd /workspace && /tmp/hlvenv/bin/ruff check hlpaper && /tmp/hlvenv/bin/ruff format --check hlpaper && cd /workspace/hlpaper && /tmp/hlvenv/bin/pytest -q --tb=line",
       "exit_code": 0,
       "id": "ruff-pytest",
-      "log": "ruff: All checks passed. format: 46 files left unchanged. pytest: 50 passed."
+      "log": "ruff check passed. ruff format --check passed. pytest: 57 passed."
     }
   ],
   "claims": [
     {
-      "claim": "ruff check on hlpaper exited 0.",
+      "claim": "ruff check and ruff format --check on hlpaper exited 0.",
       "evidence_command_index": 0
     },
     {
-      "claim": "The hlpaper pytest suite exited 0 (50 passed), including the config flag on either side of run and the unit file flag order.",
+      "claim": "The hlpaper pytest suite exited 0 (57 passed), covering the inclusive E-60 to E+60 window, winter and summer ET conversion, NFP tagging without a gate, an open stop left in place, and the empty or short calendar warning.",
       "evidence_command_index": 0
     }
   ],
   "unverified": [
-    "The short public-API process exit code was not retained after the tmux session ended. var/hype-check.log shows cycles at 2026-12-05T17:28:38Z, 17:29:38Z, and 17:30:38Z, HYPE and XRP filter and whale lines, 3x/5x/10x skips for liq_freeze, config_version 2026-12-05.2, and no ERROR lines. 1m backfill in that window was BTC, ETH, then SOL."
+    "No new public-API paper cycle was run for this commit. hlpaper status on 2026-12-05 printed macro_next: FOMC 2026-12-09T19:00:00Z / 2026-12-09T13:00:00-06:00 CT gate, with no calendar warning."
   ]
 }
