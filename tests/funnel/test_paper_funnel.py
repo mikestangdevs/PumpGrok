@@ -13,6 +13,7 @@ from pumpgrok.funnel.cycle import judge, open_position
 from pumpgrok.funnel.exits import plan_exit
 from pumpgrok.funnel.fills import buy_fill, sell_fill
 from pumpgrok.funnel.gates import evaluate_gates
+from pumpgrok.funnel.judge import PaperJudge, install_judge, note_judgement
 from pumpgrok.funnel.kill import kill_switch_engaged
 from pumpgrok.funnel.ledger import Ledger
 from pumpgrok.funnel.market_parse import build_facts
@@ -55,6 +56,12 @@ def _facts(**overrides: object) -> TokenFacts:
         "creator_holder_pct": Decimal("2"),
         "rugged": False,
         "danger_risks": (),
+        "buys_m5": 8,
+        "sells_m5": 3,
+        "runup_pct": Decimal("10"),
+        "honeypot_flagged": False,
+        "smart_wallets_inside": 0,
+        "smart_wallets_selling": 0,
     }
     base.update(overrides)
     return TokenFacts(**base)  # type: ignore[arg-type]
@@ -433,3 +440,88 @@ def test_zero_weight_callers_do_not_move_the_rank() -> None:
     signal.submit("Kit0", _MINT)
     signal.submit("TrashBoat", _MINT)
     assert signal.weight(_MINT) == Decimal(0)
+
+
+def test_article_thresholds_reject_dev_flow_runup_and_honeypot() -> None:
+    cfg = load_funnel_config()
+    assert cfg.min_m5_vs_hour_multiple == Decimal("3")
+    assert cfg.max_creator_holder_pct == Decimal("5")
+    assert cfg.max_runup_pct == Decimal("300")
+    assert cfg.rug_recheck_seconds == 15
+    assert cfg.entry_stages == (Decimal("1"),)
+    assert cfg.judge_enabled is False
+    assert cfg.smart_wallet_gate is False
+    assert "creator_cap" in evaluate_gates(_facts(creator_holder_pct=Decimal("6")), cfg).reasons
+    assert "buy_sell" in evaluate_gates(_facts(buys_m5=1, sells_m5=4), cfg).reasons
+    assert "runup" in evaluate_gates(_facts(runup_pct=Decimal("300")), cfg).reasons
+    assert "honeypot" in evaluate_gates(_facts(honeypot_flagged=True), cfg).reasons
+    paced = evaluate_gates(
+        _facts(volume_m5_usd=Decimal("4000"), volume_h1_usd=Decimal("120000")),
+        cfg,
+    )
+    assert "volume_pace" in paced.reasons
+
+
+def test_smart_wallet_gate_requires_listed_holders_and_no_sellers() -> None:
+    cfg = replace(load_funnel_config(), smart_wallet_gate=True, min_smart_wallets=2)
+    short = evaluate_gates(_facts(smart_wallets_inside=1, smart_wallets_selling=0), cfg)
+    held = evaluate_gates(_facts(smart_wallets_inside=2, smart_wallets_selling=0), cfg)
+    selling = evaluate_gates(_facts(smart_wallets_inside=2, smart_wallets_selling=1), cfg)
+    assert "smart_wallets" in short.reasons
+    assert held.passed
+    assert "smart_wallet_selling" in selling.reasons
+
+
+@pytest.mark.asyncio
+async def test_judge_logs_a_pass_and_calibrates_the_close(tmp_path: Path) -> None:
+    cfg = replace(_cfg(tmp_path), judge_enabled=True)
+    install_judge(PaperJudge())
+    note_judgement(
+        _MINT,
+        organic=Decimal("0.7"),
+        late=Decimal("0.2"),
+        exit_risk=Decimal("0.8"),
+        take=Decimal("0.6"),
+    )
+    facts = _facts()
+    mark = Mark(Decimal("0.0004"), Decimal("20000"), Decimal("2"), False)
+    feed = _Feed({facts.mint: facts}, {facts.mint: mark})
+    ledger = Ledger(cfg.ledger_path)
+    clock = FixtureClock(1_700_000_000)
+    try:
+        await run_once(feed, ledger, cfg, clock, ConfigSignal(cfg.callers))
+        clock.advance_to(clock.now() + 30)
+        await run_once(feed, ledger, cfg, clock, ConfigSignal(cfg.callers))
+        notes = ledger.judge_notes()
+    finally:
+        ledger.close()
+        install_judge(PaperJudge())
+    assert len(notes) == 1
+    assert str(notes[0]["realized_exit_risk"]) == "1"
+    assert "exit_risk" in render_report(cfg)
+
+
+@pytest.mark.asyncio
+async def test_second_stage_adds_the_rest_of_the_ticket(tmp_path: Path) -> None:
+    cfg = replace(
+        _cfg(tmp_path),
+        entry_stages=(Decimal("0.5"), Decimal("0.5")),
+        stage_gap_seconds=0,
+        max_open_positions=4,
+    )
+    facts = _facts()
+    feed = _Feed({facts.mint: facts}, {})
+    ledger = Ledger(cfg.ledger_path)
+    clock = FixtureClock(1_700_000_000)
+    try:
+        await run_once(feed, ledger, cfg, clock, NullSignal())
+        first = ledger.open_positions()[0]
+        clock.advance_to(clock.now() + 5)
+        await run_once(feed, ledger, cfg, clock, NullSignal())
+        second = ledger.open_positions()[0]
+    finally:
+        ledger.close()
+    assert first.stages_done == 1
+    assert first.cost_usd_original == Decimal("12.5")
+    assert second.stages_done == 2
+    assert second.cost_usd_original == Decimal("25")

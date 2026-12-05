@@ -26,12 +26,15 @@ def evaluate_gates(facts: TokenFacts, cfg: FunnelConfig) -> GateResult:
     )
     _volume(reasons, facts, cfg)
     _liquidity(reasons, facts, cfg)
+    _creator_cap(reasons, facts, cfg)
+    _flow(reasons, facts)
+    _runup(reasons, facts, cfg)
+    _honeypot(reasons, facts, cfg)
+    _smart(reasons, facts, cfg)
     if facts.price_usd is None or facts.price_usd <= 0:
         reasons.append("blind_price")
     if not facts.creator:
         reasons.append("blind_creator")
-    if facts.creator_holder_pct is None:
-        reasons.append("blind_creator_balance")
     if facts.rugged is None:
         reasons.append("blind_rugged")
     elif facts.rugged:
@@ -85,8 +88,7 @@ def _volume(reasons: list[str], facts: TokenFacts, cfg: FunnelConfig) -> None:
     if facts.volume_h1_usd is None:
         reasons.append("blind_volume_h1")
         return
-    pace = facts.volume_h1_usd / Decimal(12)
-    if facts.volume_m5_usd < pace * cfg.min_m5_vs_hour_multiple:
+    if facts.volume_m5_usd * Decimal(12) < facts.volume_h1_usd * cfg.min_m5_vs_hour_multiple:
         reasons.append("volume_pace")
 
 
@@ -95,3 +97,48 @@ def _liquidity(reasons: list[str], facts: TokenFacts, cfg: FunnelConfig) -> None
         reasons.append("blind_liquidity")
     elif facts.liquidity_usd < cfg.min_entry_liquidity_usd:
         reasons.append("liquidity_floor")
+
+
+def _creator_cap(reasons: list[str], facts: TokenFacts, cfg: FunnelConfig) -> None:
+    _ceiling(
+        reasons,
+        facts.creator_holder_pct,
+        cfg.max_creator_holder_pct,
+        "creator_balance",
+        "creator_cap",
+    )
+
+
+def _flow(reasons: list[str], facts: TokenFacts) -> None:
+    if facts.buys_m5 is None or facts.sells_m5 is None:
+        reasons.append("blind_flow")
+    elif facts.buys_m5 <= facts.sells_m5:
+        reasons.append("buy_sell")
+
+
+def _runup(reasons: list[str], facts: TokenFacts, cfg: FunnelConfig) -> None:
+    if facts.runup_pct is None:
+        reasons.append("blind_runup")
+    elif facts.runup_pct >= cfg.max_runup_pct:
+        reasons.append("runup")
+
+
+def _honeypot(reasons: list[str], facts: TokenFacts, cfg: FunnelConfig) -> None:
+    if not cfg.reject_honeypot_risk:
+        return
+    if facts.honeypot_flagged is None:
+        reasons.append("blind_honeypot")
+    elif facts.honeypot_flagged:
+        reasons.append("honeypot")
+
+
+def _smart(reasons: list[str], facts: TokenFacts, cfg: FunnelConfig) -> None:
+    if not cfg.smart_wallet_gate:
+        return
+    if facts.smart_wallets_inside is None or facts.smart_wallets_selling is None:
+        reasons.append("blind_smart_wallets")
+        return
+    if facts.smart_wallets_selling > 0:
+        reasons.append("smart_wallet_selling")
+    elif facts.smart_wallets_inside < cfg.min_smart_wallets:
+        reasons.append("smart_wallets")

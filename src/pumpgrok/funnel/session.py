@@ -3,16 +3,27 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 from decimal import Decimal
 from typing import Protocol
 
 from pumpgrok.funnel.config import FunnelConfig
-from pumpgrok.funnel.cycle import apply_exit, consider_mark, judge, open_position, unrealized_pnl
+from pumpgrok.funnel.cycle import (
+    add_tranche,
+    apply_exit,
+    consider_mark,
+    judge,
+    open_position,
+    unrealized_pnl,
+)
+from pumpgrok.funnel.gates import evaluate_gates
+from pumpgrok.funnel.judge import current_judge, realized_flags
 from pumpgrok.funnel.kill import kill_switch_engaged
 from pumpgrok.funnel.ledger import Ledger
 from pumpgrok.funnel.models import Judgement, Mark, PollStats, Position, TokenFacts
 from pumpgrok.funnel.signal_log import record_signal_calls, update_signal_outcomes
 from pumpgrok.funnel.signals import SignalSource
+from pumpgrok.funnel.smart_wallets import SmartWalletBook, current_wallet_book
 from pumpgrok.replay.clock import Clock
 
 __all__ = ["FunnelFeed", "run_once", "run_session"]
@@ -86,6 +97,7 @@ async def run_once(
         judgements, positions, ledger, cfg, ts=ts, now_ms=now_ms, kill=kill, halted=halted
     )
     _store_judgements(ledger, judgements, ts, now_ms)
+    await _advance_stages(feed, ledger, cfg, ts=ts, now_ms=now_ms)
     await update_signal_outcomes(
         feed, ledger, cfg, judgements, ledger.open_positions(), ts=ts, now_ms=now_ms
     )
@@ -127,7 +139,8 @@ async def _exit_open(
         trade = apply_exit(pos, order, cfg, ts=ts, epoch_ms=now_ms)
         ledger.add_trade(trade)
         ledger.save_position(pos)
-        if pos.status == "closed":
+        if pos.status == "closed" and trade.pnl_usd is not None:
+            ledger.realize_judge(pos.mint, realized_flags(trade.pnl_usd, trade.reason))
             closed += 1
     return closed
 
@@ -154,8 +167,90 @@ async def _evaluate(
         if facts is None:
             _record_fetch_failure(ledger, mint, ts, now_ms)
             continue
-        judgements.append(judge(facts, cfg, signal))
+        judgements.append(_one_judgement(facts, cfg, signal, ledger, ts=ts, now_ms=now_ms))
     return judgements, evaluated
+
+
+def _one_judgement(
+    facts: TokenFacts,
+    cfg: FunnelConfig,
+    signal: SignalSource,
+    ledger: Ledger,
+    *,
+    ts: str,
+    now_ms: int,
+) -> Judgement:
+    book = current_wallet_book()
+    stamped = replace(
+        facts,
+        smart_wallets_inside=book.inside(facts.mint),
+        smart_wallets_selling=book.selling(facts.mint),
+    )
+    if stamped.creator:
+        ledger.note_creator(
+            creator=stamped.creator,
+            mint=stamped.mint,
+            ts=ts,
+            epoch_ms=now_ms,
+            rugged=bool(stamped.rugged),
+        )
+    item = judge(stamped, cfg, signal)
+    if item.passed and item.weight is not None:
+        item.weight += book.weight(facts.mint)
+        _log_judge(cfg, facts.mint, ledger, ts, now_ms)
+    return item
+
+
+def _log_judge(cfg: FunnelConfig, mint: str, ledger: Ledger, ts: str, now_ms: int) -> None:
+    if not cfg.judge_enabled:
+        return
+    view = current_judge().assess(mint)
+    if view is None:
+        return
+    ledger.add_judge(
+        mint=mint,
+        ts=ts,
+        epoch_ms=now_ms,
+        organic=view.organic,
+        late=view.late,
+        exit_risk=view.exit_risk,
+        take=view.take,
+    )
+
+
+async def _advance_stages(
+    feed: FunnelFeed,
+    ledger: Ledger,
+    cfg: FunnelConfig,
+    *,
+    ts: str,
+    now_ms: int,
+) -> None:
+    if len(cfg.entry_stages) < 2:
+        return
+    book = current_wallet_book()
+    for pos in ledger.open_positions():
+        if pos.stages_done >= len(cfg.entry_stages):
+            continue
+        if now_ms <= pos.opened_ms + pos.stages_done * cfg.stage_gap_seconds * 1000:
+            continue
+        facts = await feed.load(pos.mint)
+        if facts is None or not _stage_ok(facts, cfg, book):
+            pos.stages_done = len(cfg.entry_stages)
+            ledger.save_position(pos)
+            continue
+        trade = add_tranche(pos, facts, cfg, ts=ts, epoch_ms=now_ms)
+        ledger.add_trade(trade)
+        ledger.save_position(pos)
+
+
+def _stage_ok(facts: TokenFacts, cfg: FunnelConfig, book: SmartWalletBook) -> bool:
+    stamped = replace(
+        facts,
+        smart_wallets_inside=book.inside(facts.mint),
+        smart_wallets_selling=book.selling(facts.mint),
+    )
+    return evaluate_gates(stamped, cfg).passed
 
 
 def _allocate(
@@ -293,7 +388,7 @@ def _due(ledger: Ledger, cfg: FunnelConfig, mint: str, now_ms: int) -> bool:
 
 
 def _creator_due(pos: Position, cfg: FunnelConfig, now_ms: int) -> bool:
-    return now_ms - pos.creator_checked_ms >= cfg.dev_sell_poll_seconds * 1000
+    return now_ms - pos.creator_checked_ms >= cfg.rug_recheck_seconds * 1000
 
 
 def _note_status(feed: FunnelFeed, ledger: Ledger, *, clock: Clock, previous: str) -> str:

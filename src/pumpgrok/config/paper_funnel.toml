@@ -4,11 +4,12 @@
 [funnel]
 ledger_path = "var/paper_funnel.sqlite"
 kill_switch_file = "var/desk/KILLSWITCH"
-poll_seconds = 20
+poll_seconds = 15
 max_evaluations_per_poll = 3
 reevaluate_seconds = 600
 request_timeout_seconds = "12"
-dev_sell_poll_seconds = 45
+dev_sell_poll_seconds = 15
+rug_recheck_seconds = 15
 
 [sources]
 pumpportal_ws = "wss://pumpportal.fun/api/data"
@@ -25,13 +26,17 @@ dexscreener_min_interval_seconds = "0.25"
 min_lp_locked_pct = "90"
 max_top10_holder_pct = "30"
 max_sniper_bundle_pct = "20"
+max_creator_holder_pct = "5"
 # Real 5-minute USD volume on the deepest DexScreener pool.
 min_volume_m5_usd = "3000"
-# 0 disables. 1 means the 5-minute print is at least the hour's average pace.
-min_m5_vs_hour_multiple = "0"
+# 3 means the 5-minute print is at least 3x the hour's average pace.
+min_m5_vs_hour_multiple = "3"
 min_entry_liquidity_usd = "1000"
+# Reject a mint already up this many percent on the 5-minute or 1-hour change.
+max_runup_pct = "300"
 # Rugcheck danger rows (for example a creator with a rug history) reject the mint.
 reject_danger_risks = true
+reject_honeypot_risk = true
 
 [risk]
 ticket_usd = "25"
@@ -88,3 +93,24 @@ weight = "0"
 [[signals.callers]]
 name = "Kamello"
 weight = "0"
+
+# One stage is the whole fixed ticket. Extra stages are fractions that must sum to 1.
+# The article names staged entries; the prompt blocks did not state tranche sizes,
+# so the default is a single fill. stage_gap_seconds is the wait before the next stage.
+[entries]
+stage_gap_seconds = 0
+stages = ["1"]
+
+# Smart-wallet list is empty until the operator fills addresses.
+# gate_enabled false means observations are a tiebreaker weight, not a veto.
+# gate_enabled true requires min_inside listed wallets and none marked selling.
+[smart_wallets]
+gate_enabled = false
+min_inside = 3
+weight_per_wallet = "0.05"
+max_weight = "0.2"
+addresses = []
+
+# Closed questions only. Off means the session does not call a judge and does not size on one.
+[judge]
+enabled = false

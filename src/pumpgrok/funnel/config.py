@@ -79,6 +79,18 @@ class FunnelConfig:
     max_hold_seconds: int
     dev_sell_drop_pct_points: Decimal
     take_profit: tuple[TakeProfit, ...]
+    rug_recheck_seconds: int
+    max_creator_holder_pct: Decimal
+    max_runup_pct: Decimal
+    reject_honeypot_risk: bool
+    entry_stages: tuple[Decimal, ...]
+    stage_gap_seconds: int
+    smart_wallet_gate: bool
+    min_smart_wallets: int
+    smart_weight_per_wallet: Decimal
+    smart_weight_cap: Decimal
+    smart_wallets: tuple[str, ...]
+    judge_enabled: bool
     signal_min_calls: int
     signal_outcome_poll_seconds: int
     signal_max_outcome_marks: int
@@ -110,6 +122,9 @@ def _build(raw: object) -> FunnelConfig:
     risk = _table(root, "risk")
     exits = _table(root, "exits")
     signals = _table(root, "signals")
+    entries = _table(root, "entries")
+    wallets = _table(root, "smart_wallets")
+    judge = _table(root, "judge")
     return FunnelConfig(
         ledger_path=_path(funnel, "ledger_path"),
         kill_switch_file=_path(funnel, "kill_switch_file"),
@@ -155,6 +170,18 @@ def _build(raw: object) -> FunnelConfig:
         max_hold_seconds=_int(exits, "max_hold_seconds", 1, 86_400 * 14),
         dev_sell_drop_pct_points=_dec(exits, "dev_sell_drop_pct_points", Decimal(0), Decimal(100)),
         take_profit=_ladder(exits),
+        rug_recheck_seconds=_int(funnel, "rug_recheck_seconds", 5, 3600),
+        max_creator_holder_pct=_dec(gates, "max_creator_holder_pct", Decimal(0), Decimal(100)),
+        max_runup_pct=_dec(gates, "max_runup_pct", Decimal(0), Decimal(10000)),
+        reject_honeypot_risk=_bool(gates, "reject_honeypot_risk"),
+        entry_stages=_stages(entries),
+        stage_gap_seconds=_int(entries, "stage_gap_seconds", 0, 86_400),
+        smart_wallet_gate=_bool(wallets, "gate_enabled"),
+        min_smart_wallets=_int(wallets, "min_inside", 1, 50),
+        smart_weight_per_wallet=_dec(wallets, "weight_per_wallet", Decimal(0), Decimal(1)),
+        smart_weight_cap=_dec(wallets, "max_weight", Decimal(0), Decimal(1)),
+        smart_wallets=_addresses(wallets),
+        judge_enabled=_bool(judge, "enabled"),
         signal_min_calls=_int(signals, "min_calls_before_rescore", 1, 10_000),
         signal_outcome_poll_seconds=_int(signals, "outcome_poll_seconds", 5, 86_400),
         signal_max_outcome_marks=_int(signals, "max_outcome_marks_per_poll", 0, 10),
@@ -268,3 +295,25 @@ def _one_caller(item: object, names: set[str]) -> CallerWeight:
     if not clean or clean in names:
         raise FunnelConfigError("signals caller name missing or duplicated")
     return CallerWeight(clean, _dec(row, "weight", Decimal("-1"), Decimal("1")))
+
+
+def _stages(entries: dict[str, object]) -> tuple[Decimal, ...]:
+    raw = entries.get("stages")
+    if not isinstance(raw, list) or not raw:
+        raise FunnelConfigError("entry stages missing")
+    stages = [_dec({"stages": item}, "stages", Decimal("0.01"), Decimal(1)) for item in raw]
+    if sum(stages, start=Decimal(0)) != Decimal(1):
+        raise FunnelConfigError("entry stages must sum to 1")
+    return tuple(stages)
+
+
+def _addresses(wallets: dict[str, object]) -> tuple[str, ...]:
+    raw = wallets.get("addresses")
+    if not isinstance(raw, list):
+        raise FunnelConfigError("smart wallet addresses invalid")
+    found: list[str] = []
+    for item in raw:
+        if not isinstance(item, str) or not item.strip():
+            raise FunnelConfigError("smart wallet address invalid")
+        found.append(" ".join(item.split()))
+    return tuple(found)

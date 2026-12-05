@@ -13,6 +13,7 @@ from pumpgrok.funnel.config import FunnelConfig
 from pumpgrok.funnel.ledger import Ledger
 from pumpgrok.funnel.models import Judgement, Mark, Position
 from pumpgrok.funnel.signals import SignalSource
+from pumpgrok.funnel.smart_wallets import current_wallet_book
 
 
 class _Marker(Protocol):
@@ -31,6 +32,14 @@ def record_signal_calls(signal: SignalSource, ledger: Ledger, *, ts: str, now_ms
             ts=ts,
             epoch_ms=now_ms,
             configured_weight=call.weight,
+        )
+    for hit in current_wallet_book().take_hits():
+        ledger.add_smart_hit(
+            wallet=hit.wallet,
+            mint=hit.mint,
+            ts=ts,
+            epoch_ms=now_ms,
+            selling=hit.selling,
         )
 
 

@@ -12,10 +12,12 @@ from pumpgrok.cli.errors import _say
 from pumpgrok.config.settings import Settings
 from pumpgrok.funnel.config import FunnelConfig, FunnelConfigError, load_funnel_config
 from pumpgrok.funnel.feed import LiveFeed
+from pumpgrok.funnel.judge import PaperJudge, install_judge
 from pumpgrok.funnel.ledger import Ledger
 from pumpgrok.funnel.report import render_report
 from pumpgrok.funnel.session import run_session
 from pumpgrok.funnel.signals import ConfigSignal, install_signal_source
+from pumpgrok.funnel.smart_wallets import SmartWalletBook, install_wallet_book
 from pumpgrok.replay.clock import WallClock
 
 __all__ = ["paper_funnel_command"]
@@ -53,6 +55,14 @@ def _session(args: argparse.Namespace, cfg: FunnelConfig) -> int:
     feed = LiveFeed(cfg, clock, ledger)
     signal = ConfigSignal(cfg.callers)
     install_signal_source(signal)
+    install_wallet_book(
+        SmartWalletBook(
+            cfg.smart_wallets,
+            per_wallet=cfg.smart_weight_per_wallet,
+            cap=cfg.smart_weight_cap,
+        )
+    )
+    install_judge(PaperJudge())
     try:
         asyncio.run(
             run_session(

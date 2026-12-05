@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
 
@@ -54,6 +55,8 @@ def render_report(cfg: FunnelConfig, *, day: str | None = None) -> str:
         lines.extend(f"  {name} {count}" for name, count in counts[:12])
     lines.append("signal calls:")
     lines.extend(_signal_lines(cfg.ledger_path, cfg.signal_min_calls))
+    lines.append("judge calibration:")
+    lines.extend(_calibration_lines(cfg.ledger_path, cfg.judge_enabled))
     lines.append("rate limit observations:")
     rates = ledger_rates(cfg.ledger_path)
     if not rates:
@@ -135,6 +138,76 @@ def _mean(values: list[Decimal]) -> Decimal:
 
 def _fmt(value: Decimal) -> str:
     return format(value.quantize(Decimal("0.00000001")), "f")
+
+
+def _calibration_lines(path: Path, enabled: bool) -> list[str]:
+    ledger = Ledger.read(path)
+    try:
+        rows = ledger.judge_notes()
+    finally:
+        ledger.close()
+    if not rows and not enabled:
+        return ["  off"]
+    if not rows:
+        return ["  (none)"]
+    grouped: dict[tuple[str, str], list[tuple[Decimal, int]]] = {}
+    for row in rows:
+        if str(row["realized_take"]) == "":
+            continue
+        week = _week(str(row["called_ts"]))
+        _collect(grouped, week, row)
+    if not grouped:
+        return ["  waiting for closed outcomes"]
+    lines: list[str] = []
+    for key in sorted(grouped):
+        week, question = key
+        lines.append(f"  {week} {question}")
+        lines.extend(_bins(grouped[key]))
+    return lines
+
+
+def _collect(
+    grouped: dict[tuple[str, str], list[tuple[Decimal, int]]],
+    week: str,
+    row: object,
+) -> None:
+    record = row
+    pairs = (
+        ("organic", "organic", "realized_organic"),
+        ("late", "late", "realized_late"),
+        ("exit_risk", "exit_risk", "realized_exit_risk"),
+        ("take", "take", "realized_take"),
+    )
+    for question, pred, realized in pairs:
+        grouped.setdefault((week, question), []).append(
+            (Decimal(str(record[pred])), int(record[realized]))  # type: ignore[index]
+        )
+
+
+def _bins(pairs: list[tuple[Decimal, int]]) -> list[str]:
+    edges = (
+        Decimal(0),
+        Decimal("0.2"),
+        Decimal("0.4"),
+        Decimal("0.6"),
+        Decimal("0.8"),
+        Decimal("1.01"),
+    )
+    lines: list[str] = []
+    for index, low in enumerate(edges[:-1]):
+        high = edges[index + 1]
+        chosen = [hit for pred, hit in pairs if low <= pred < high]
+        if not chosen:
+            continue
+        rate = Decimal(sum(chosen)) / Decimal(len(chosen))
+        lines.append(f"    predicted {low}-{high} n={len(chosen)} realized={_fmt(rate)}")
+    return lines
+
+
+def _week(ts: str) -> str:
+    parsed = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+    year, week, _day = parsed.isocalendar()
+    return f"{year}-W{week:02d}"
 
 
 def _signal_lines(path: Path, minimum: int) -> list[str]:

@@ -21,6 +21,7 @@ def build_facts(mint: str, rug: object, dex: object) -> TokenFacts:
     holders = _list(_get(rug_row, "topHolders"))
     known = _dict(_get(rug_row, "knownAccounts"))
     price, liquidity, vol_m5, vol_h1 = _dex_metrics(dex, mint)
+    buys, sells, runup = _dex_flow(dex, mint)
     if liquidity is None:
         liquidity = parse_decimal(_get(rug_row, "totalMarketLiquidity"))
     if price is None:
@@ -47,6 +48,10 @@ def build_facts(mint: str, rug: object, dex: object) -> TokenFacts:
         creator_holder_pct=_creator_pct(holders, creator),
         rugged=_bool_field(rug_row, "rugged"),
         danger_risks=_dangers(_list(_get(rug_row, "risks"))),
+        buys_m5=buys,
+        sells_m5=sells,
+        runup_pct=runup,
+        honeypot_flagged=_honeypot_flag(_list(_get(rug_row, "risks"))),
     )
 
 
@@ -88,6 +93,65 @@ def _dex_metrics(
         parse_decimal(_nested(best, "volume", "m5")),
         parse_decimal(_nested(best, "volume", "h1")),
     )
+
+
+def _dex_flow(payload: object, mint: str) -> tuple[int | None, int | None, Decimal | None]:
+    best = _deepest(payload, mint)
+    if best is None:
+        return None, None, None
+    txns = _dict(_nested_map(best, "txns", "m5"))
+    buys = _count(_get(txns, "buys"))
+    sells = _count(_get(txns, "sells"))
+    change = _dict(best.get("priceChange"))
+    runup = _max_change(change)
+    return buys, sells, runup
+
+
+def _deepest(payload: object, mint: str) -> dict[str, object] | None:
+    best: dict[str, object] | None = None
+    best_liq = Decimal(-1)
+    for row in _pairs(payload):
+        if not _is_pair(row, mint):
+            continue
+        liq = _nested_usd(row, "liquidity")
+        if liq is None or liq <= best_liq:
+            continue
+        best = row
+        best_liq = liq
+    return best
+
+
+def _honeypot_flag(risks: list[object] | None) -> bool | None:
+    if risks is None:
+        return None
+    for row in risks:
+        name = (_text(_get(_dict(row), "name")) or "").lower()
+        if "honeypot" in name:
+            return True
+    return False
+
+
+def _count(value: object) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value
+
+
+def _max_change(change: dict[str, object] | None) -> Decimal | None:
+    if change is None:
+        return None
+    found: list[Decimal] = []
+    for key in ("m5", "h1"):
+        parsed = parse_decimal(change.get(key))
+        if parsed is not None:
+            found.append(parsed)
+    if not found:
+        return None
+    return max(found)
+
+
+def _nested_map(row: dict[str, object], key: str, child: str) -> object:
+    return _get(_dict(row.get(key)), child)
 
 
 def _lp_kind(markets: list[object] | None) -> str:

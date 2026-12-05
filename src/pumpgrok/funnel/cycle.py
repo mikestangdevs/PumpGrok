@@ -40,7 +40,8 @@ def open_position(
     creator_pct = facts.creator_holder_pct
     if price is None or liquidity is None or creator is None or creator_pct is None:
         raise RuntimeError("open requires a fully gated mint")
-    fill = buy_fill(cfg.ticket_usd, price, cfg.fee_bps_per_side, cfg.slippage_bps)
+    portion = cfg.ticket_usd * cfg.entry_stages[0]
+    fill = buy_fill(portion, price, cfg.fee_bps_per_side, cfg.slippage_bps)
     pos = Position(
         position_id=position_id,
         mint=facts.mint,
@@ -63,6 +64,7 @@ def open_position(
         creator_checked_ms=epoch_ms,
         realized_pnl_usd=Decimal(0),
         last_reason="gates_passed",
+        stages_done=1,
     )
     trade = Trade(
         position_id=position_id,
@@ -80,6 +82,49 @@ def open_position(
         reason="gates_passed",
     )
     return pos, trade
+
+
+def add_tranche(
+    pos: Position,
+    facts: TokenFacts,
+    cfg: FunnelConfig,
+    *,
+    ts: str,
+    epoch_ms: int,
+) -> Trade:
+    """Buy the next configured fraction of the fixed ticket."""
+    price = facts.price_usd
+    if price is None or pos.stages_done >= len(cfg.entry_stages):
+        raise RuntimeError("tranche requires a price and a remaining stage")
+    portion = cfg.ticket_usd * cfg.entry_stages[pos.stages_done]
+    fill = buy_fill(portion, price, cfg.fee_bps_per_side, cfg.slippage_bps)
+    total = pos.tokens_remaining + fill.tokens
+    pos.entry_price = (
+        pos.entry_price * pos.tokens_remaining + fill.fill_price * fill.tokens
+    ) / total
+    pos.tokens_original += fill.tokens
+    pos.tokens_remaining = total
+    pos.cost_usd_original += fill.cost_usd
+    pos.cost_usd_remaining += fill.cost_usd
+    pos.last_price = fill.fill_price
+    pos.peak_price = max(pos.peak_price, fill.fill_price)
+    pos.stages_done += 1
+    pos.last_reason = f"stage_{pos.stages_done}"
+    return Trade(
+        position_id=pos.position_id,
+        mint=pos.mint,
+        symbol=pos.symbol,
+        side="buy",
+        ts=ts,
+        epoch_ms=epoch_ms,
+        size_usd=fill.cost_usd,
+        fill_price=fill.fill_price,
+        token_amount=fill.tokens,
+        fee_usd=fill.fee_usd,
+        slippage_usd=fill.slippage_usd,
+        pnl_usd=None,
+        reason=pos.last_reason,
+    )
 
 
 def apply_exit(

@@ -14,6 +14,59 @@ from pumpgrok.funnel.models import Position, TokenFacts, Trade
 
 __all__ = ["Ledger"]
 
+_FORWARD_TABLES = ("signal_calls", "smart_wallet_hits", "creator_seen")
+
+_SELECT = {
+    "signal_calls": (
+        "SELECT id, price_at_call, max_price, min_price FROM signal_calls WHERE mint = ?"
+    ),
+    "smart_wallet_hits": (
+        "SELECT id, price_at_call, max_price, min_price FROM smart_wallet_hits WHERE mint = ?"
+    ),
+    "creator_seen": (
+        "SELECT id, price_at_call, max_price, min_price FROM creator_seen WHERE mint = ?"
+    ),
+}
+
+_UPDATE = {
+    "signal_calls": """
+        UPDATE signal_calls SET
+          price_at_call=?, last_price=?, last_price_ts=?, last_mark_ms=?,
+          max_price=?, min_price=?, return_from_call=?, peak_return=?, trough_return=?
+        WHERE id=?
+    """,
+    "smart_wallet_hits": """
+        UPDATE smart_wallet_hits SET
+          price_at_call=?, last_price=?, last_price_ts=?, last_mark_ms=?,
+          max_price=?, min_price=?, return_from_call=?, peak_return=?, trough_return=?
+        WHERE id=?
+    """,
+    "creator_seen": """
+        UPDATE creator_seen SET
+          price_at_call=?, last_price=?, last_price_ts=?, last_mark_ms=?,
+          max_price=?, min_price=?, return_from_call=?, peak_return=?, trough_return=?
+        WHERE id=?
+    """,
+}
+
+_DUE = {
+    "signal_calls": """
+        SELECT mint FROM (
+          SELECT mint, MIN(last_mark_ms) AS mark_ms FROM signal_calls GROUP BY mint
+        ) WHERE mark_ms = 0 OR mark_ms <= ? ORDER BY mark_ms, mint
+    """,
+    "smart_wallet_hits": """
+        SELECT mint FROM (
+          SELECT mint, MIN(last_mark_ms) AS mark_ms FROM smart_wallet_hits GROUP BY mint
+        ) WHERE mark_ms = 0 OR mark_ms <= ? ORDER BY mark_ms, mint
+    """,
+    "creator_seen": """
+        SELECT mint FROM (
+          SELECT mint, MIN(last_mark_ms) AS mark_ms FROM creator_seen GROUP BY mint
+        ) WHERE mark_ms = 0 OR mark_ms <= ? ORDER BY mark_ms, mint
+    """,
+}
+
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS positions (
   position_id TEXT PRIMARY KEY,
@@ -36,7 +89,8 @@ CREATE TABLE IF NOT EXISTS positions (
   creator_pct_now TEXT NOT NULL,
   creator_checked_ms INTEGER NOT NULL,
   realized_pnl_usd TEXT NOT NULL,
-  last_reason TEXT NOT NULL
+  last_reason TEXT NOT NULL,
+  stages_done INTEGER NOT NULL DEFAULT 1
 );
 CREATE UNIQUE INDEX IF NOT EXISTS positions_one_open_mint
   ON positions(mint) WHERE status = 'open';
@@ -102,6 +156,54 @@ CREATE TABLE IF NOT EXISTS signal_calls (
   peak_return TEXT NOT NULL,
   trough_return TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS smart_wallet_hits (
+  id INTEGER PRIMARY KEY,
+  wallet TEXT NOT NULL,
+  mint TEXT NOT NULL,
+  called_ts TEXT NOT NULL,
+  called_ms INTEGER NOT NULL,
+  selling INTEGER NOT NULL,
+  price_at_call TEXT NOT NULL,
+  last_price TEXT NOT NULL,
+  last_price_ts TEXT NOT NULL,
+  last_mark_ms INTEGER NOT NULL,
+  max_price TEXT NOT NULL,
+  min_price TEXT NOT NULL,
+  return_from_call TEXT NOT NULL,
+  peak_return TEXT NOT NULL,
+  trough_return TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS creator_seen (
+  id INTEGER PRIMARY KEY,
+  creator TEXT NOT NULL,
+  mint TEXT NOT NULL,
+  called_ts TEXT NOT NULL,
+  called_ms INTEGER NOT NULL,
+  rugged INTEGER NOT NULL,
+  price_at_call TEXT NOT NULL,
+  last_price TEXT NOT NULL,
+  last_price_ts TEXT NOT NULL,
+  last_mark_ms INTEGER NOT NULL,
+  max_price TEXT NOT NULL,
+  min_price TEXT NOT NULL,
+  return_from_call TEXT NOT NULL,
+  peak_return TEXT NOT NULL,
+  trough_return TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS judge_notes (
+  id INTEGER PRIMARY KEY,
+  mint TEXT NOT NULL,
+  called_ts TEXT NOT NULL,
+  called_ms INTEGER NOT NULL,
+  organic TEXT NOT NULL,
+  late TEXT NOT NULL,
+  exit_risk TEXT NOT NULL,
+  take TEXT NOT NULL,
+  realized_take TEXT NOT NULL,
+  realized_exit_risk TEXT NOT NULL,
+  realized_late TEXT NOT NULL,
+  realized_organic TEXT NOT NULL
+);
 """
 
 
@@ -145,16 +247,20 @@ class Ledger:
               tokens_original, tokens_remaining, cost_usd_original, cost_usd_remaining,
               entry_price, entry_liquidity_usd, last_price, peak_price, creator,
               creator_pct_entry, creator_pct_now, creator_checked_ms, realized_pnl_usd,
-              last_reason
-            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+              last_reason, stages_done
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             ON CONFLICT(position_id) DO UPDATE SET
               status=excluded.status, closed_ts=excluded.closed_ts,
+              tokens_original=excluded.tokens_original,
               tokens_remaining=excluded.tokens_remaining,
+              cost_usd_original=excluded.cost_usd_original,
               cost_usd_remaining=excluded.cost_usd_remaining,
+              entry_price=excluded.entry_price,
               last_price=excluded.last_price, peak_price=excluded.peak_price,
               creator_pct_now=excluded.creator_pct_now,
               creator_checked_ms=excluded.creator_checked_ms,
-              realized_pnl_usd=excluded.realized_pnl_usd, last_reason=excluded.last_reason
+              realized_pnl_usd=excluded.realized_pnl_usd, last_reason=excluded.last_reason,
+              stages_done=excluded.stages_done
             """,
             _position_row(pos),
         )
@@ -346,32 +452,104 @@ class Ledger:
         )
         self._conn().commit()
 
+    def add_smart_hit(
+        self, *, wallet: str, mint: str, ts: str, epoch_ms: int, selling: bool
+    ) -> None:
+        self._conn().execute(
+            """
+            INSERT INTO smart_wallet_hits (
+              wallet, mint, called_ts, called_ms, selling, price_at_call, last_price,
+              last_price_ts, last_mark_ms, max_price, min_price, return_from_call,
+              peak_return, trough_return
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            """,
+            (wallet, mint, ts, epoch_ms, 1 if selling else 0, "", "", "", 0, "", "", "", "", ""),
+        )
+        self._conn().commit()
+
+    def note_creator(
+        self, *, creator: str, mint: str, ts: str, epoch_ms: int, rugged: bool
+    ) -> None:
+        row = (
+            self._conn()
+            .execute(
+                "SELECT id FROM creator_seen WHERE creator = ? AND mint = ?",
+                (creator, mint),
+            )
+            .fetchone()
+        )
+        if row is not None:
+            return
+        self._conn().execute(
+            """
+            INSERT INTO creator_seen (
+              creator, mint, called_ts, called_ms, rugged, price_at_call, last_price,
+              last_price_ts, last_mark_ms, max_price, min_price, return_from_call,
+              peak_return, trough_return
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            """,
+            (creator, mint, ts, epoch_ms, 1 if rugged else 0, "", "", "", 0, "", "", "", "", ""),
+        )
+        self._conn().commit()
+
+    def add_judge(
+        self,
+        *,
+        mint: str,
+        ts: str,
+        epoch_ms: int,
+        organic: Decimal,
+        late: Decimal,
+        exit_risk: Decimal,
+        take: Decimal,
+    ) -> None:
+        self._conn().execute(
+            """
+            INSERT INTO judge_notes (
+              mint, called_ts, called_ms, organic, late, exit_risk, take,
+              realized_take, realized_exit_risk, realized_late, realized_organic
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?)
+            """,
+            (
+                mint,
+                ts,
+                epoch_ms,
+                _text(organic),
+                _text(late),
+                _text(exit_risk),
+                _text(take),
+                "",
+                "",
+                "",
+                "",
+            ),
+        )
+        self._conn().commit()
+
+    def realize_judge(self, mint: str, flags: tuple[int, int, int, int]) -> None:
+        """Fill realized outcomes on judge rows that do not have them yet."""
+        take, exit_risk, late, organic = flags
+        self._conn().execute(
+            """
+            UPDATE judge_notes SET
+              realized_take=?, realized_exit_risk=?, realized_late=?, realized_organic=?
+            WHERE mint = ? AND realized_take = ''
+            """,
+            (str(take), str(exit_risk), str(late), str(organic), mint),
+        )
+        self._conn().commit()
+
+    def judge_notes(self) -> list[sqlite3.Row]:
+        return list(self._conn().execute("SELECT * FROM judge_notes ORDER BY id"))
+
     def mark_signal_mint(self, mint: str, price: Decimal, ts: str, now_ms: int) -> None:
         """First price is the baseline. A later price fills the forward return."""
         if price <= 0:
             return
-        rows = (
-            self._conn()
-            .execute(
-                """
-            SELECT id, price_at_call, max_price, min_price
-            FROM signal_calls WHERE mint = ?
-            """,
-                (mint,),
-            )
-            .fetchall()
-        )
-        for row in rows:
-            self._conn().execute(
-                """
-                UPDATE signal_calls SET
-                  price_at_call=?, last_price=?, last_price_ts=?, last_mark_ms=?,
-                  max_price=?, min_price=?, return_from_call=?, peak_return=?, trough_return=?
-                WHERE id=?
-                """,
-                _signal_mark(row, price, ts, now_ms),
-            )
-        if rows:
+        changed = False
+        for table in _FORWARD_TABLES:
+            changed = self._mark_table(table, mint, price, ts=ts, now_ms=now_ms) or changed
+        if changed:
             self._conn().commit()
 
     def signal_mints_due(self, now_ms: int, poll_seconds: int, limit: int) -> list[str]:
@@ -379,17 +557,26 @@ class Ledger:
         if limit <= 0:
             return []
         cutoff = now_ms - poll_seconds * 1000
-        rows = self._conn().execute(
-            """
-            SELECT mint FROM (
-              SELECT mint, MIN(last_mark_ms) AS mark_ms FROM signal_calls GROUP BY mint
-            )
-            WHERE mark_ms = 0 OR mark_ms <= ?
-            ORDER BY mark_ms, mint
-            LIMIT ?
-            """,
-            (cutoff, limit),
-        )
+        found: list[str] = []
+        seen: set[str] = set()
+        for table in _FORWARD_TABLES:
+            for mint in self._due_mints(table, cutoff):
+                if mint in seen:
+                    continue
+                seen.add(mint)
+                found.append(mint)
+                if len(found) >= limit:
+                    return found
+        return found
+
+    def _mark_table(self, table: str, mint: str, price: Decimal, *, ts: str, now_ms: int) -> bool:
+        rows = self._conn().execute(_SELECT[table], (mint,)).fetchall()
+        for row in rows:
+            self._conn().execute(_UPDATE[table], _signal_mark(row, price, ts, now_ms))
+        return bool(rows)
+
+    def _due_mints(self, table: str, cutoff: int) -> list[str]:
+        rows = self._conn().execute(_DUE[table], (cutoff,))
         return [str(row["mint"]) for row in rows]
 
     def signal_caller_stats(self) -> list[tuple[str, Decimal, int, int, Decimal | None]]:
@@ -484,6 +671,7 @@ def _position_row(pos: Position) -> tuple[object, ...]:
         pos.creator_checked_ms,
         _text(pos.realized_pnl_usd),
         pos.last_reason,
+        pos.stages_done,
     )
 
 
@@ -510,4 +698,5 @@ def _position(row: sqlite3.Row) -> Position:
         creator_checked_ms=int(row["creator_checked_ms"]),
         realized_pnl_usd=_dec(row["realized_pnl_usd"]),
         last_reason=str(row["last_reason"]),
+        stages_done=int(row["stages_done"]),
     )
