@@ -20,6 +20,7 @@ __all__ = [
     "FunnelConfig",
     "FunnelConfigError",
     "TakeProfit",
+    "counts_version",
     "load_funnel_config",
     "packaged_config_path",
 ]
@@ -130,6 +131,7 @@ class FunnelConfig:
     lab_min_n: int
     forward_marks_per_poll: int
     solana_rpc: str
+    count_versions: tuple[str, ...] = ()
 
 
 def packaged_config_path() -> Path:
@@ -249,6 +251,7 @@ def _build(raw: object) -> FunnelConfig:
         lab_min_n=_int(funnel, "lab_min_n", 1, 10_000),
         forward_marks_per_poll=_int(funnel, "forward_marks_per_poll", 0, 10),
         solana_rpc=_url(sources, "solana_rpc", scheme="https", mint_template=False),
+        count_versions=_count_versions(funnel, _version(funnel)),
     )
 
 
@@ -267,6 +270,30 @@ def _path(table: dict[str, object], name: str) -> Path:
     if path.is_absolute():
         return path
     return Path.cwd() / path
+
+
+def counts_version(cfg: FunnelConfig, stored: str) -> bool:
+    """True when a row still counts toward the promotion clock and the close tally."""
+    if cfg.count_versions:
+        return stored in cfg.count_versions
+    return stored == cfg.config_version
+
+
+def _count_versions(table: dict[str, object], current: str) -> tuple[str, ...]:
+    raw = table.get("count_versions")
+    if raw is None:
+        return (current,)
+    if not isinstance(raw, list) or not raw:
+        raise FunnelConfigError("count_versions must be a list of versions")
+    found: list[str] = []
+    for item in raw:
+        if not isinstance(item, str) or not item.isascii() or any(char.isspace() for char in item):
+            raise FunnelConfigError("count_versions entries must be one ascii token")
+        if item not in found:
+            found.append(item)
+    if current not in found:
+        found.append(current)
+    return tuple(found)
 
 
 def _version(table: dict[str, object]) -> str:

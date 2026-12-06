@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
+import logging
 from dataclasses import dataclass, replace
 from decimal import Decimal
 from urllib.parse import urlencode, urlsplit
@@ -12,6 +14,13 @@ from pumpgrok.funnel.http_json import HttpResult, PublicJson
 from pumpgrok.funnel.lab import parse_market_changes
 from pumpgrok.funnel.ledger import Ledger
 from pumpgrok.funnel.market_parse import build_facts, mark_from
+from pumpgrok.funnel.measure import (
+    BACKFILL_TIMEOUT_S,
+    MIGRATION_SOURCE,
+    log_missed,
+    read_gap_migrations,
+    record_gap,
+)
 from pumpgrok.funnel.migrations import MigrationBook, eval_offsets
 from pumpgrok.funnel.models import Mark, TokenFacts
 from pumpgrok.funnel.pda import derive_pool, parse_pool_accounts
@@ -19,6 +28,8 @@ from pumpgrok.funnel.portal_stream import PortalStream
 from pumpgrok.funnel.retry import failure_reason, retry_fetch, retryable_status
 from pumpgrok.funnel.sellability import SellQuote, parse_jupiter_quote
 from pumpgrok.replay.clock import Clock
+
+log = logging.getLogger("pumpgrok.funnel")
 
 __all__ = ["LiveFeed", "LoadOutcome"]
 
@@ -45,7 +56,8 @@ class LiveFeed:
         self._ledger = ledger
         self._book = MigrationBook()
         self._http = PublicJson(clock, cfg.request_timeout_seconds, _intervals(cfg), self._rate)
-        self._portal = PortalStream(cfg.pumpportal_ws, clock, self._book)
+        self._gaps: set[asyncio.Task[None]] = set()
+        self._portal = PortalStream(cfg.pumpportal_ws, clock, self._book, self._on_gap)
         self._regime_at = -(300_000)
         self._btc: Decimal | None = None
         self._sol: Decimal | None = None
@@ -55,6 +67,8 @@ class LiveFeed:
 
     async def aclose(self) -> None:
         await self._portal.aclose()
+        for task in list(self._gaps):
+            task.cancel()
         await self._http.aclose()
 
     def status(self) -> str:
@@ -126,9 +140,11 @@ class LiveFeed:
         self._regime_at = now_ms
         return btc, sol
 
-    async def sell_quote(self, facts: TokenFacts) -> SellQuote:
-        """Keyless Jupiter sell of one ticket. No API key is read or sent."""
-        raw = _ticket_atoms(facts, self._cfg.ticket_usd)
+    async def sell_quote(self, facts: TokenFacts, amount_atoms: int | None = None) -> SellQuote:
+        """Keyless Jupiter sell. The entry path quotes one ticket. No API key is sent."""
+        raw = amount_atoms if amount_atoms is not None and amount_atoms > 0 else None
+        if raw is None:
+            raw = _ticket_atoms(facts, self._cfg.ticket_usd)
         if raw is None:
             return SellQuote("error", None, None)
         query = urlencode(
@@ -151,7 +167,15 @@ class LiveFeed:
         if want_creator:
             rug = await self._http.get_json(_mint_url(self._cfg.rugcheck_report, mint))
         if dex.body is None and rug is None and dex.status != 200:
-            return Mark(None, None, None, None, dex_status=dex.status, pair_present=None)
+            return Mark(
+                None,
+                None,
+                None,
+                None,
+                dex_status=dex.status,
+                pair_present=None,
+                latency_ms=dex.elapsed_ms,
+            )
         marked = mark_from(
             dex.body,
             rug,
@@ -160,7 +184,39 @@ class LiveFeed:
             dust_share=self._cfg.lp_dust_share,
             cover_share=self._cfg.lp_cover_share,
         )
-        return replace(marked, dex_status=dex.status, pair_present=_pair_present(dex))
+        return replace(
+            marked,
+            dex_status=dex.status,
+            pair_present=_pair_present(dex),
+            latency_ms=dex.elapsed_ms,
+        )
+
+    def _on_gap(self, disconnected_ms: int, reconnected_ms: int, reason: str) -> None:
+        """Record the gap and schedule a log-only backfill. Never touches the trading book."""
+        try:
+            gap_id = record_gap(self._ledger, disconnected_ms, reconnected_ms, reason)
+        except Exception as exc:
+            log.info("ws gap insert failed error=%s", type(exc).__name__)
+            return
+        self._schedule_backfill(disconnected_ms, reconnected_ms, gap_id)
+
+    def _schedule_backfill(self, start_ms: int, end_ms: int, gap_id: int) -> None:
+        try:
+            task = asyncio.create_task(self._backfill_gap(start_ms, end_ms, gap_id))
+        except RuntimeError as exc:
+            log.info("migration backfill was not scheduled error=%s", type(exc).__name__)
+            return
+        self._gaps.add(task)
+        task.add_done_callback(self._gaps.discard)
+
+    async def _backfill_gap(self, start_ms: int, end_ms: int, gap_id: int) -> None:
+        try:
+            async with self._clock.timeout(BACKFILL_TIMEOUT_S):
+                found = await read_gap_migrations(self._rpc, start_ms, end_ms)
+        except Exception as exc:
+            log.info("migration backfill failed error=%s", type(exc).__name__)
+            return
+        log_missed(self._book, self._ledger, found, source=MIGRATION_SOURCE, gap_id=gap_id)
 
     async def _chain(self, mint: str) -> tuple[str, bool | None, Decimal | None]:
         pool = derive_pool(mint)

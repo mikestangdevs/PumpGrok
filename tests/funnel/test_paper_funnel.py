@@ -99,6 +99,9 @@ def test_packaged_thresholds_match_the_stated_gates() -> None:
     assert weights["BAY BAY"] == Decimal(0)
     assert weights["Kamello"] == Decimal(0)
     assert cfg.signal_min_calls == 30
+    assert cfg.config_version == "2026-12-06-paper-measure"
+    assert cfg.count_versions == ("2026-12-05-paper", "2026-12-06-paper-measure")
+    assert cfg.ledger_path.name == "paper_funnel.sqlite"
 
 
 def test_gates_fail_closed_when_a_fact_is_missing() -> None:

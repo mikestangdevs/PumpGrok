@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from collections.abc import Callable
 
 from websockets.asyncio.client import ClientConnection, connect
 
@@ -27,12 +28,21 @@ SUBSCRIBE_METHODS = ("subscribeMigration",)
 class PortalStream:
     """Background reader. Failures stay in this task and never stop the HTTP poll."""
 
-    def __init__(self, url: str, clock: Clock, book: MigrationBook) -> None:
+    def __init__(
+        self,
+        url: str,
+        clock: Clock,
+        book: MigrationBook,
+        on_reconnect: Callable[[int, int, str], None] | None = None,
+    ) -> None:
         self._url = url
         self._clock = clock
         self._book = book
+        self._on_reconnect = on_reconnect
         self._stop = False
         self._task: asyncio.Task[None] | None = None
+        self._down_ms: int | None = None
+        self._down_reason = ""
         self.connected = False
         self.last_error = ""
 
@@ -66,6 +76,7 @@ class PortalStream:
             except Exception as exc:
                 self.connected = False
                 self.last_error = type(exc).__name__
+                self._mark_down(self.last_error)
                 log.info("pumpportal reconnect error=%s", self.last_error)
                 await self._clock.sleep(15)
 
@@ -81,6 +92,7 @@ class PortalStream:
                 await ws.send(json.dumps({"method": method}))
             self.connected = True
             self.last_error = ""
+            self._mark_up()
             log.info("pumpportal subscribed to migrations")
             while not self._stop:
                 await self._recv(ws)
@@ -113,3 +125,21 @@ class PortalStream:
             return
         if self._book.note(mint, int(self._clock.now() * 1000)):
             log.info("migration queued mint=%s", mint)
+
+    def _mark_down(self, reason: str) -> None:
+        if self._stop or self._down_ms is not None:
+            return
+        self._down_ms = int(self._clock.now() * 1000)
+        self._down_reason = reason[:80] or "disconnect"
+
+    def _mark_up(self) -> None:
+        down = self._down_ms
+        reason = self._down_reason
+        self._down_ms = None
+        self._down_reason = ""
+        if down is None or self._on_reconnect is None:
+            return
+        try:
+            self._on_reconnect(down, int(self._clock.now() * 1000), reason or "reconnect")
+        except Exception as exc:
+            log.info("pumpportal gap callback failed error=%s", type(exc).__name__)

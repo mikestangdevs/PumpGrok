@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 
-from pumpgrok.funnel.config import FunnelConfig
+from pumpgrok.funnel.config import FunnelConfig, counts_version
 from pumpgrok.funnel.cycle import unrealized_pnl
 from pumpgrok.funnel.lab import (
     classify_path,
@@ -26,12 +26,10 @@ def render_report(cfg: FunnelConfig, *, day: str | None = None) -> str:
     """Daily and all-time paper numbers. Read-only: a missing file is an empty report."""
     if not cfg.ledger_path.is_file():
         return f"paper funnel ledger: no file yet at {cfg.ledger_path}\n"
-    ledger = Ledger.read(cfg.ledger_path, config_version=cfg.config_version)
+    ledger = _read(cfg)
     try:
         closed = ledger.closed_positions()
-        opened = [
-            pos for pos in ledger.open_positions() if pos.config_version == cfg.config_version
-        ]
+        opened = [pos for pos in ledger.open_positions() if counts_version(cfg, pos.config_version)]
     finally:
         ledger.close()
     scoped = [pos for pos in closed if day is None or pos.closed_ts.startswith(day)]
@@ -60,7 +58,7 @@ def render_report(cfg: FunnelConfig, *, day: str | None = None) -> str:
             f" last {_fmt(pos.last_price)} reason {pos.last_reason}"
         )
     lines.append("gate rejections:")
-    counts = ledger_counts(cfg.ledger_path, cfg.config_version)
+    counts = ledger_counts(cfg.ledger_path, cfg.config_version, count_versions=cfg.count_versions)
     if not counts:
         lines.append("  (none)")
     else:
@@ -94,23 +92,34 @@ def render_report(cfg: FunnelConfig, *, day: str | None = None) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _read(cfg: FunnelConfig) -> Ledger:
+    return Ledger.read(
+        cfg.ledger_path,
+        config_version=cfg.config_version,
+        count_versions=cfg.count_versions,
+    )
+
+
 def _version_lines(cfg: FunnelConfig) -> list[str]:
-    ledger = Ledger.read(cfg.ledger_path, config_version=cfg.config_version)
+    ledger = _read(cfg)
     try:
         first, last = ledger.version_bounds()
     finally:
         ledger.close()
+    names = " ".join(cfg.count_versions) if cfg.count_versions else cfg.config_version
     if first is None or last is None:
         return [
             "version first row: none",
-            "paper days on this version: 0",
-            "promotion clock starts at the first row of this config version",
+            f"count versions: {names}",
+            "paper days on counted versions: 0",
+            "promotion clock starts at the first row of a counted config version",
         ]
     days = (last - first) // 86_400_000
     return [
         f"version first row: {_stamp(first)}",
-        f"paper days on this version: {days}",
-        "promotion clock starts at the first row of this config version",
+        f"count versions: {names}",
+        f"paper days on counted versions: {days}",
+        "promotion clock starts at the first row of a counted config version",
     ]
 
 
@@ -407,8 +416,10 @@ def _signal_lines(path: Path, minimum: int) -> list[str]:
     return lines
 
 
-def ledger_counts(path: Path, config_version: str = "") -> list[tuple[str, int]]:
-    ledger = Ledger.read(path, config_version=config_version)
+def ledger_counts(
+    path: Path, config_version: str = "", count_versions: tuple[str, ...] = ()
+) -> list[tuple[str, int]]:
+    ledger = Ledger.read(path, config_version=config_version, count_versions=count_versions)
     try:
         return ledger.rejection_counts()
     finally:

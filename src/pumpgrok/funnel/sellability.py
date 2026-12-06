@@ -36,6 +36,8 @@ class SellQuote:
     status: str
     impact: Decimal | None
     implied_slip_bps: Decimal | None
+    out_amount: str | None = None
+    in_amount: str | None = None
 
 
 def read_token_flags(extensions: object, transfer_fee: object) -> TokenFlags:
@@ -77,7 +79,21 @@ def parse_jupiter_quote(status: int, body: object) -> SellQuote:
         return SellQuote("no_route", None, None)
     impact = parse_decimal(body.get("priceImpactPct"))
     slip = None if impact is None else impact * Decimal(10_000)
-    return SellQuote("ok", impact, slip)
+    return SellQuote(
+        "ok",
+        impact,
+        slip,
+        out_amount=_amount(body.get("outAmount")),
+        in_amount=_amount(body.get("inAmount")),
+    )
+
+
+def _amount(value: object) -> str | None:
+    if isinstance(value, str) and value.isdigit() and value != "0":
+        return value
+    if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+        return str(value)
+    return None
 
 
 def decide_sellability(

@@ -170,8 +170,7 @@ async def test_a_ghost_migration_is_recorded_and_not_retried(tmp_path: Path) -> 
         await run_once(feed, ledger, cfg, FixtureClock(1_700_000_000), NullSignal())
         await run_once(feed, ledger, cfg, FixtureClock(1_700_000_100), NullSignal())
         reasons = [
-            str(row["reasons"])
-            for row in ledger._conn().execute("SELECT reasons FROM evaluations")
+            str(row["reasons"]) for row in ledger._conn().execute("SELECT reasons FROM evaluations")
         ]
     finally:
         ledger.close()

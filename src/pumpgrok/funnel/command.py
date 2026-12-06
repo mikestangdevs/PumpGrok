@@ -51,7 +51,11 @@ def _report(args: argparse.Namespace, cfg: FunnelConfig) -> int:
 
 def _session(args: argparse.Namespace, cfg: FunnelConfig) -> int:
     clock = WallClock()
-    ledger = Ledger(cfg.ledger_path, config_version=cfg.config_version)
+    ledger = Ledger(
+        cfg.ledger_path,
+        config_version=cfg.config_version,
+        count_versions=cfg.count_versions,
+    )
     feed = LiveFeed(cfg, clock, ledger)
     signal = ConfigSignal(cfg.callers)
     install_signal_source(signal)
