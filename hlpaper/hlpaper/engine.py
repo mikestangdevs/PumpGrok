@@ -502,7 +502,10 @@ def _funding_and_exits(app: App, states: list[CoinState], now_ms: int, ts: str) 
             if pos is None:
                 continue
             _charge_funding(app, book, pos, state, now_ms, ts)
-            _refresh_liq(pos, state.asset)
+            if _refresh_liq(pos, state.asset):
+                # Status reads liq_px from the ledger. Funding writes that column
+                # before this refresh, so persist the entry price on the same cycle.
+                _touch_position(app, pos)
             if (
                 book.trail
                 and book.stop_multiple is not None
@@ -577,11 +580,19 @@ def _rate_for(rates: dict[int, Decimal], hour: int, fallback: Decimal) -> tuple[
     return fallback, "predicted"
 
 
-def _refresh_liq(pos: Position, asset: Asset) -> None:
-    """Keep the entry-time liquidation price. Recomputing from the mark makes it drift."""
+def _refresh_liq(pos: Position, asset: Asset) -> bool:
+    """Set the liquidation price from the fill and the initial margin.
+
+    Returns whether the stored price changed. Status prints the ledger column,
+    so the caller must write the row when this returns true.
+    """
     if pos.initial_margin <= 0 or pos.qty <= 0 or pos.entry <= 0:
-        return
-    pos.liq = liquidation_price(pos.side, pos.entry, pos.qty, pos.initial_margin, asset.tiers)
+        return False
+    liq = liquidation_price(pos.side, pos.entry, pos.qty, pos.initial_margin, asset.tiers)
+    if liq == pos.liq:
+        return False
+    pos.liq = liq
+    return True
 
 
 def _touch_position(app: App, pos: Position) -> None:

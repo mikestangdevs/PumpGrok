@@ -222,6 +222,25 @@ def test_nfp_is_logged_and_does_not_block(tmp_path: Path) -> None:
     assert all("macro_freeze" not in str(row["reason"]) for row in skips)
 
 
+def test_ledger_liq_is_rewritten_from_entry_without_funding(tmp_path: Path) -> None:
+    source = FakeSource()
+    cfg = _quiet_cfg(macro_events=())
+    ledger = Ledger(tmp_path / "book.sqlite", cfg.config_version, cfg.config_hash)
+    app = boot(cfg, source, ledger, tmp_path / "KILL")
+    run_cycle(app, NOW)
+    pos = app.books[3].positions["BTC"]
+    correct = pos.liq
+    pos.liq = correct + Decimal(5)
+    app.ledger.conn.execute("UPDATE positions SET liq_px = ? WHERE id = ?", ("9", pos.row_id))
+    app.ledger.commit()
+    run_cycle(app, NOW + timedelta(minutes=10))
+    row = app.ledger.query(
+        "SELECT liq_px FROM positions WHERE status = 'open' AND variant = 3 AND coin = 'BTC'"
+    )[0]
+    assert Decimal(str(row["liq_px"])) == correct
+    assert app.books[3].positions["BTC"].liq == correct
+
+
 def test_displayed_liq_stays_on_the_entry_fill(tmp_path: Path) -> None:
     source = FakeSource()
     cfg = _quiet_cfg(macro_events=())

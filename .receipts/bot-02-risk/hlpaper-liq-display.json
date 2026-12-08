@@ -1,0 +1,27 @@
+{
+  "task_id": "hlpaper-liq-display",
+  "receipt_task_id": "hlpaper-liq-display",
+  "bot": "bot-02-risk",
+  "branch": "cursor/hlpaper-liq-display-42c8",
+  "approved_by": "pending-human-review",
+  "status": "Not approved. Pending human review.",
+  "purpose": "Persist the entry-time liquidation price so status stops showing the mark-drifted value. No config_version bump.",
+  "rollback_plan": "Revert the commit. The 3x, 5x, and 10x order rules are unchanged.",
+  "commands": [
+    {
+      "cmd": "cd /workspace/hlpaper && /tmp/hlvenv/bin/pytest -q --tb=line -o addopts=",
+      "exit_code": 0,
+      "id": "pytest",
+      "log": "65 passed in 2.12s"
+    }
+  ],
+  "claims": [
+    {
+      "claim": "The hlpaper pytest suite exited 0 with 65 passed, including a cycle that rewrites a poisoned liq_px from the entry fill without a funding hour.",
+      "evidence_command_index": 0
+    }
+  ],
+  "unverified": [
+    "The Spark ledger was not read. The corrected kBONK price is the entry formula, not a number copied from that database."
+  ]
+}
