@@ -1,0 +1,51 @@
+# Promotion
+
+Paper is the only mode this fork runs. Live trading stays off until the bar below is met in the paper blotter, and even then this tree does not enable a live adapter.
+
+## Bar before live is considered
+
+All of these have to be true on `var/paper_funnel.sqlite`, read with `pumpgrok paper report`:
+
+- The paper session has run for at least 14 days.
+- At least 100 positions have closed.
+- Expectancy per closed position is positive after the configured fees and slippage.
+- Realized max drawdown is under 15 percent of the configured paper equity (`paper_equity_usd` in `src/pumpgrok/config/paper_funnel.toml`, default 1000 USD, so the dollar cap is 150 USD).
+
+The 15 percent figure matches the desk LiveGate floor in `src/pumpgrok/config/promotion_thresholds.toml`. The trade count here is 100, which is stricter than that file's 50. Positive expectancy is the funnel's own bar. None of these numbers promote the process by themselves. A human reads the report and decides.
+
+## Live model, if that day comes
+
+Michael's chosen model: the bot trades alone under a hard daily-loss cap and a kill switch. There is no human click on each fill.
+
+That model is not built here. Constraints that stay in force:
+
+- `pumpgrok run --mode live` and `pumpgrok paper --mode live session` exit 3. The paper session refuses live mode before it opens a socket.
+- Any future signer is a separate process on a separate machine. The desk-signer service already in this tree stays behind the compose `live` profile and is not started by the paper funnel. This change adds no signing code.
+- The wallet is capped at 200 USD, plus SOL for fees. The desk holds no seed and no private key.
+- A daily-loss cap and a kill switch (`PUMPGROK_KILLSWITCH` or `var/desk/KILLSWITCH`) are mandatory. The kill switch flattens paper positions. A daily-loss halt stops new paper entries.
+
+Until the bar above is met and a separate review says the signer may exist, the funnel is paper only.
+
+## What the source notes contributed
+
+The swarm prompts, the judge note, the three-bot note, and the engine README were read as design input. Return claims, invites, and referral links were ignored. The token-launcher archetype was not built. Live mode stays refused.
+
+itsbramo's seven roles map onto the existing seats. No eleventh seat was added.
+
+| Swarm role | Desk seat | Rule in the funnel |
+|---|---|---|
+| SCOUT | bot-01-scout | every 5 minutes, at most 10 mints, skip under 10 minutes old or under 20000 USD liquidity |
+| GUARD | bot-02-risk | mint and freeze revoked, every AMM pool locked, honeypot is 20 hourly buys and zero sells |
+| BUNDLE | bot-03-whale facts, bot-02-risk veto | insiders plus bundles at most 20 percent, dev at most 5 percent, top 10 at most 30 percent |
+| WHALE | bot-03-whale | listed wallets, off as a hard gate until addresses are set |
+| HEAT | bot-08-signal | 5-minute volume at least 3x the hourly pace, sells over buys fails, last-hour runup over 300 percent fails |
+| BRAIN | bot-00-chief | optional judge, off by default, does not size |
+| EXIT GUARD | bot-06-exit and bot-05-rug | plus 50 percent sells 40 percent, plus 150 percent sells another 40 percent, last 20 percent trails 30 percent off its peak, 6 hours with no plus 20 percent is dead money |
+
+SHILL, SNIPER, and JOURNAL remain desk seats the swarm notes do not name. SNIPER is the paper fill. JOURNAL is the blotter.
+
+The ticket stays 25 USD in one fill. The 40/40/20 split is the exit ladder, not a set of entry tranches. An open position also aborts on any creator sale, a creator still holding 25 percent, a top holder selling 5 percent of supply, 5-minute sells over 3x buys, liquidity down 30 percent, or an LP unlock. Missing entry fields fail closed.
+
+The upstream engine's useful stages that this funnel did not already have are creator memory (a logged creator and mint, with the later paper price) and an adversarial check that stays optional. The judge is that check. It does not call a model in this tree. Monitor filters from that README (five buyers, curve under 40 percent, age over 2 minutes) are not the scout rules above.
+
+Caller samples, smart-wallet hits, creator rows, and judge probabilities stay in the blotter so a later week can rescore them. They do not change this promotion bar. A judge probability never changes ticket size. Live mode stays refused.

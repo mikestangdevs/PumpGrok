@@ -123,11 +123,7 @@ for path in (
 # longer contains the placeholder must leave the list, so the list only shrinks.
 # ------------------------------------------------------------------
 PLACEHOLDER = "your-org"
-PLACEHOLDER_ALLOWLIST = {
-    ".claude-plugin/marketplace.json",
-    ".grok-plugin/marketplace.json",
-    "SETUP.md",
-}
+PLACEHOLDER_ALLOWLIST = set()
 PLACEHOLDER_SKIP_DIRS = {"docs", "var", "node_modules", "__pycache__"}
 PLACEHOLDER_SKIP_FILES = {"scripts/check.sh"}  # names the placeholder it checks for
 

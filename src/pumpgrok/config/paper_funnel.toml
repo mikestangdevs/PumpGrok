@@ -1,0 +1,121 @@
+# Paper funnel thresholds. One file. Amounts and ratios are decimal strings.
+# Public hosts only. Do not put a key, query string, or wallet in a URL.
+
+[funnel]
+ledger_path = "var/paper_funnel.sqlite"
+kill_switch_file = "var/desk/KILLSWITCH"
+poll_seconds = 15
+max_evaluations_per_poll = 3
+reevaluate_seconds = 600
+request_timeout_seconds = "12"
+dev_sell_poll_seconds = 15
+rug_recheck_seconds = 15
+scout_interval_seconds = 300
+scout_max_mints = 10
+
+[sources]
+pumpportal_ws = "wss://pumpportal.fun/api/data"
+rugcheck_new_tokens = "https://api.rugcheck.xyz/v1/stats/new_tokens"
+rugcheck_report = "https://api.rugcheck.xyz/v1/tokens/{mint}/report"
+dexscreener_profiles = "https://api.dexscreener.com/token-profiles/latest/v1"
+dexscreener_boosts = "https://api.dexscreener.com/token-boosts/latest/v1"
+dexscreener_token = "https://api.dexscreener.com/tokens/v1/solana/{mint}"
+rugcheck_min_interval_seconds = "0.5"
+dexscreener_min_interval_seconds = "0.25"
+
+[gates]
+# LP percent is locked-or-burned on a graduated AMM. A bonding curve is not a pass.
+min_lp_locked_pct = "90"
+max_top10_holder_pct = "30"
+max_sniper_bundle_pct = "20"
+max_creator_holder_pct = "5"
+# Real 5-minute USD volume on the deepest DexScreener pool.
+min_volume_m5_usd = "3000"
+# 3 means the 5-minute print is at least 3x the hour's average pace.
+min_m5_vs_hour_multiple = "3"
+min_entry_liquidity_usd = "20000"
+min_age_seconds = 600
+# Reject a mint already up this many percent in the last hour.
+max_runup_pct = "300"
+honeypot_min_buys_h1 = 20
+# Rugcheck danger rows (for example a creator with a rug history) reject the mint.
+reject_danger_risks = true
+reject_honeypot_risk = true
+
+[risk]
+ticket_usd = "25"
+max_open_positions = 4
+paper_equity_usd = "1000"
+daily_loss_halt_usd = "50"
+daily_loss_halt_pct = "0.05"
+# 125 bps each side is 2.5 percent round trip, before slippage.
+fee_bps_per_side = 125
+slippage_bps = 100
+
+[exits]
+hard_stop_pct = "-0.25"
+trail_activate_gain_pct = "0.20"
+trail_drawdown_pct = "0.30"
+trail_remainder_fraction = "0.20"
+liquidity_drop_pct = "0.30"
+max_hold_seconds = 21600
+# A peak at or above trail_activate_gain_pct skips the 6h timer. That is the "dead money" rule.
+# Any drop in the creator's share is a dev sell. 25% held at any later check aborts.
+dev_sell_drop_pct_points = "0"
+dev_abort_holder_pct = "25"
+whale_dump_pct_points = "5"
+panic_sell_multiple = "3"
+
+[[exits.take_profit]]
+gain_pct = "0.50"
+sell_fraction_of_original = "0.40"
+
+[[exits.take_profit]]
+gain_pct = "1.50"
+sell_fraction_of_original = "0.80"
+
+# The fixed ticket is one fill. The 40/40/20 split is the exit ladder above.
+[entries]
+stage_gap_seconds = 0
+stages = ["1"]
+# They do not change the fixed ticket and they do not open a failed mint.
+# Scores stay at these values until a caller has min_calls_before_rescore
+# logged calls with a forward price. The session does not rewrite this file.
+[signals]
+min_calls_before_rescore = 30
+outcome_poll_seconds = 60
+max_outcome_marks_per_poll = 2
+
+[[signals.callers]]
+name = "Kit0"
+weight = "0.1"
+
+[[signals.callers]]
+name = "Tradewiki Wiki"
+weight = "0"
+
+[[signals.callers]]
+name = "TrashBoat"
+weight = "-0.1"
+
+[[signals.callers]]
+name = "BAY BAY"
+weight = "0"
+
+[[signals.callers]]
+name = "Kamello"
+weight = "0"
+
+# Smart-wallet list is empty until the operator fills addresses.
+# gate_enabled false means observations are a tiebreaker weight, not a veto.
+# gate_enabled true requires min_inside listed wallets and none marked selling.
+[smart_wallets]
+gate_enabled = false
+min_inside = 3
+weight_per_wallet = "0.05"
+max_weight = "0.2"
+addresses = []
+
+# Closed questions only. Off means the session does not call a judge and does not size on one.
+[judge]
+enabled = false

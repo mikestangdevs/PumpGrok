@@ -11,14 +11,18 @@ Estimated time: 15–25 minutes.
 
 ## 1. Get the repository onto the desk computer
 
+Use the git checkout you already reviewed. Clone with git. Do not download an archive and pipe it into a shell or into tar.
+
+Upstream is https://github.com/swcstudiospace/PumpGrok (GNU AGPL-3.0). This fork records the upstream commit it started from in `FORK.md`.
+
 ```bash
-mkdir -p /workspace && cd /workspace
-git clone --depth 1 https://github.com/your-org/pumpgrok.git pumpgrok \
-  || (curl -L https://github.com/your-org/pumpgrok/archive/refs/heads/main.tar.gz | tar xz && mv pumpgrok-main pumpgrok)
-ls /workspace/pumpgrok/agents /workspace/pumpgrok/skills /workspace/pumpgrok/src/pumpgrok/tools /workspace/pumpgrok/rules
+git clone https://github.com/swcstudiospace/PumpGrok.git
+cd PumpGrok
+git checkout <reviewed-commit>
+ls agents skills src/pumpgrok/tools rules
 ```
 
-If GitHub is unavailable, ask the user to upload the archive and unpack it into `/workspace/pumpgrok`.
+If git cannot reach GitHub, ask the user to hand you the reviewed checkout. Do not fetch a substitute archive.
 
 Confirm the following exist:
 - `SETUP.md` (this file)
