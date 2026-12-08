@@ -1,0 +1,82 @@
+# CPI and FOMC gate entries. NFP is logged only.
+# Clocks, applied in code from the tag: CPI and NFP 08:30 America/New_York,
+# FOMC statement 14:00 America/New_York on the decision day (second meeting day).
+#
+# Checked 2026-12-05. Seed dates matched these pages; nothing was moved.
+# CPI: https://www.bls.gov/schedule/news_release/cpi.htm
+# NFP (Employment Situation): https://www.bls.gov/schedule/news_release/empsit.htm
+#   BLS selected-release pages state that listed times are Eastern Time:
+#   https://www.bls.gov/schedule/2026/home.htm
+# FOMC dates: https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm
+#   Statement clock: 2 p.m. Eastern Time on the second day,
+#   https://www.federalreserve.gov/newsevents/pressreleases/monetary20240809a.htm
+# 2027 FOMC dates are tentative until the Fed confirms each one at the prior meeting.
+# October 26-27 2027 is a monetary policy strategy meeting, not a statement day,
+# so it is not listed.
+events:
+  - tag: FOMC
+    date: "2026-12-09"
+  - tag: CPI
+    date: "2026-12-10"
+  - tag: CPI
+    date: "2027-01-13"
+  - tag: FOMC
+    date: "2027-01-27"
+  - tag: NFP
+    date: "2027-01-08"
+  - tag: NFP
+    date: "2027-02-05"
+  - tag: CPI
+    date: "2027-02-11"
+  - tag: NFP
+    date: "2027-03-05"
+  - tag: CPI
+    date: "2027-03-10"
+  - tag: FOMC
+    date: "2027-03-17"
+  - tag: NFP
+    date: "2027-04-02"
+  - tag: CPI
+    date: "2027-04-13"
+  - tag: FOMC
+    date: "2027-04-28"
+  - tag: NFP
+    date: "2027-05-07"
+  - tag: CPI
+    date: "2027-05-12"
+  - tag: NFP
+    date: "2027-06-04"
+  - tag: FOMC
+    date: "2027-06-09"
+  - tag: CPI
+    date: "2027-06-10"
+  - tag: NFP
+    date: "2027-07-02"
+  - tag: CPI
+    date: "2027-07-14"
+  - tag: FOMC
+    date: "2027-07-28"
+  - tag: NFP
+    date: "2027-08-06"
+  - tag: CPI
+    date: "2027-08-11"
+  - tag: NFP
+    date: "2027-09-03"
+  - tag: CPI
+    date: "2027-09-14"
+  - tag: FOMC
+    date: "2027-09-15"
+  - tag: NFP
+    date: "2027-10-08"
+  - tag: CPI
+    date: "2027-10-14"
+  - tag: NFP
+    date: "2027-11-05"
+  - tag: CPI
+    date: "2027-11-10"
+  - tag: FOMC
+    date: "2027-11-17"
+  - tag: NFP
+    date: "2027-12-03"
+  - tag: CPI
+    date: "2027-12-10"

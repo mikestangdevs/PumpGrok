@@ -469,6 +469,10 @@ ownership:
   - pattern: "var/**"
     owner: bot-02-risk
 
+  # --- hlpaper: separate paper-only Hyperliquid process, no desk runtime ----
+  - pattern: "hlpaper/**"
+    owner: bot-02-risk
+
   # --- Always LAST (programming-desk/ownership.yaml:431-433) ---------------
   - pattern: "**/*.proto"
     owner: bot-02-risk

@@ -1,0 +1,31 @@
+{
+  "task_id": "hlpaper-liq-books",
+  "receipt_task_id": "hlpaper-liq-books",
+  "bot": "bot-02-risk",
+  "branch": "cursor/hlpaper-liq-books-42c8",
+  "approved_by": "pending-human-review",
+  "status": "Not approved. Pending human review.",
+  "purpose": "Correct OKX liquidation notionals, pin liquidation price to the entry fill, and add wide and 4h paper books. config_version is 2026-12-07.1.",
+  "rollback_plan": "Revert the commit. Paper sqlite under hlpaper/var is gitignored. The 3x, 5x, and 10x stop multiple stays 1.5.",
+  "commands": [
+    {
+      "cmd": "cd /workspace && /tmp/hlvenv/bin/ruff check hlpaper && cd /workspace/hlpaper && /tmp/hlvenv/bin/pytest -q --tb=line",
+      "exit_code": 0,
+      "id": "ruff-pytest",
+      "log": "ruff check passed. pytest: 64 tests collected and passed."
+    }
+  ],
+  "claims": [
+    {
+      "claim": "ruff check on hlpaper exited 0.",
+      "evidence_command_index": 0
+    },
+    {
+      "claim": "The hlpaper pytest suite exited 0 with 64 tests, including BTC, ETH, SOL, and POPCAT contract notionals, the kBONK 10x entry liquidation price, a trail that only tightens, and a 4h disagreement skip.",
+      "evidence_command_index": 0
+    }
+  ],
+  "unverified": [
+    "No public-API paper cycle was run for this commit. OKX ctVal was read from the instruments endpoint on 2026-12-08 and locked in unit tests."
+  ]
+}

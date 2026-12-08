@@ -1,0 +1,13 @@
+{
+  "note": "Public leaderboard addresses that had open perps on 2026-12-05. Fallback only when the stats host is unreachable. Positions are always re-read from clearinghouseState. This list does not gate or copy trades.",
+  "addresses": [
+    "0xfc667adba8d4837586078f4fdcdc29804337ca06",
+    "0xf5d81a135f756ca16544e53c20fc20643ec3ad53",
+    "0xecb63caa47c7c4e77f60f1ce858cf28dc2b82b00",
+    "0xdf954bbe619273a56e0cfa90dad8382195dc7d72",
+    "0x45d26f28196d226497130c4bac709d808fed4029",
+    "0x856c35038594767646266bc7fd68dc26480e910d",
+    "0x15a4f009bb324a3fb9e36137136b201e3fe0dfdb",
+    "0xf818fa41af44a1b42ba7433f4ec472be40a2c268"
+  ]
+}
