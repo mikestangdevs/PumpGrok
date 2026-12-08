@@ -81,6 +81,7 @@ class FakeSource:
     def __init__(self) -> None:
         self.meta: list[object] = meta_payload()
         self.candles: list[dict[str, str]] = candle_rows()
+        self.candles_4h: list[dict[str, str]] | None = None
         self.book: dict[str, object] = book_payload()
         self.funding: list[dict[str, object]] = []
         self.states: dict[str, dict[str, object]] = {}
@@ -95,6 +96,13 @@ class FakeSource:
         if kind == "metaAndAssetCtxs":
             return self.meta
         if kind == "candleSnapshot":
+            req = payload.get("req")
+            if (
+                self.candles_4h is not None
+                and isinstance(req, dict)
+                and req.get("interval") == "4h"
+            ):
+                return self.candles_4h
             return self.candles
         if kind == "l2Book":
             return self.book
@@ -112,4 +120,14 @@ class FakeSource:
             if self.fail_okx:
                 raise DataError("down")
             return self.okx
+        if "instruments" in url:
+            inst = url.split("instId=", 1)[-1]
+            specs = {
+                "BTC-USDT-SWAP": ("0.01", "BTC"),
+                "ETH-USDT-SWAP": ("0.1", "ETH"),
+                "SOL-USDT-SWAP": ("1", "SOL"),
+                "POPCAT-USDT-SWAP": ("10", "POPCAT"),
+            }
+            ct_val, ccy = specs.get(inst, ("1", "USDT"))
+            return {"data": [{"instId": inst, "ctVal": ct_val, "ctMult": "1", "ctValCcy": ccy}]}
         raise AssertionError(url)

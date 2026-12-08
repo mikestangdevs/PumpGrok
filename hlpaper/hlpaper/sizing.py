@@ -18,10 +18,12 @@ def _sized_qty(
     sz_decimals: int,
     levels: tuple[Level, ...],
     cfg: Settings,
+    stop_atr_multiple: Decimal | None = None,
 ) -> tuple[Decimal, Decimal] | str:
     if atr_value <= 0 or equity <= 0 or cash <= 0:
         return "no_risk_budget"
-    stop_dist = atr_value * cfg.stop_atr_multiple
+    multiple = cfg.stop_atr_multiple if stop_atr_multiple is None else stop_atr_multiple
+    stop_dist = atr_value * multiple
     if stop_dist <= 0:
         return "stop_distance"
     qty = floor_size(equity * cfg.risk_per_trade / stop_dist, sz_decimals)
@@ -106,13 +108,15 @@ def plan_entry(
     sz_decimals: int,
     levels: tuple[Level, ...],
     cfg: Settings,
+    stop_atr_multiple: Decimal | None = None,
 ) -> tuple[Plan | None, str]:
     """Return a book-priced plan, or `(None, reason)`.
 
     Quantity is `risk_per_trade * equity / stop_distance`, rounded down to the
-    asset size increment. The fill is the book walk, not a mark.
+    asset size increment. The fill is the book walk, not a mark. Liquidation
+    price is computed from that fill, not from a later mark.
     """
-    sized = _sized_qty(equity, cash, atr_value, sz_decimals, levels, cfg)
+    sized = _sized_qty(equity, cash, atr_value, sz_decimals, levels, cfg, stop_atr_multiple)
     if isinstance(sized, str):
         return None, sized
     qty, stop_dist = sized

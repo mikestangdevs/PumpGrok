@@ -19,15 +19,32 @@ from .endpoints import LEADERBOARD_URL
 from .errors import DataError
 from .filters import assess
 from .funding import funding_payment, hours_due, rates_by_hour
+from .indicators import trend_bias
 from .ledger import Ledger
 from .levels.context import into_level
 from .levels.feed import LevelCache
 from .levels.orders import adjusted_plan
 from .levels.run import record_levels
-from .liquidations import liquidation_notional, okx_url
+from .liquidations import (
+    ContractSpec,
+    inst_ids,
+    instruments_url,
+    liquidation_notional,
+    okx_url,
+    parse_contract,
+)
 from .macro import apply_macro, skip_reason
 from .margin import liquidation_price
-from .models import Assessment, Asset, Book, Candle, Level, Position
+from .models import (
+    CONFIRM_VARIANT,
+    WIDE_VARIANT,
+    Assessment,
+    Asset,
+    Book,
+    Candle,
+    Level,
+    Position,
+)
 from .parse import (
     parse_assets,
     parse_book,
@@ -46,6 +63,7 @@ from .portfolio import (
     margin_breached,
     open_position,
     settle_close,
+    tighten_stop,
     update_halt,
 )
 from .sizing import plan_entry
@@ -76,6 +94,7 @@ class CoinState:
     bids: tuple[Level, ...]
     asks: tuple[Level, ...]
     book_ok: bool
+    trend_4h: str = "unready"
 
 
 @dataclass
@@ -85,6 +104,9 @@ class App:
     ledger: Ledger
     books: dict[int, Book]
     kill_path: Path
+    research: dict[str, Book] = field(default_factory=dict)
+    contract_specs: dict[str, ContractSpec] = field(default_factory=dict)
+    candles_4h: dict[str, list[Candle]] = field(default_factory=dict)
     candles: dict[str, list[Candle]] = field(default_factory=dict)
     prev_oi: dict[str, Decimal] = field(default_factory=dict)
     freeze_until_ms: int = 0
@@ -92,12 +114,13 @@ class App:
     level_cache: LevelCache = field(default_factory=LevelCache)
     clusters: dict[str, Decimal | None] = field(default_factory=dict)
     liq_families: dict[str, tuple[Decimal, int]] = field(default_factory=dict)
-    paths: dict[tuple[int, str, int], tuple[Decimal, Decimal]] = field(default_factory=dict)
+    paths: dict[tuple[str, str, int], tuple[Decimal, Decimal]] = field(default_factory=dict)
 
 
 def boot(cfg: Settings, source: Source, ledger: Ledger, kill_path: Path) -> App:
     app = App(cfg=cfg, source=source, ledger=ledger, books={}, kill_path=kill_path)
     app.books = load_books(ledger, cfg)
+    app.research = load_research(ledger, cfg)
     _restore(app)
     note_config_hash(ledger, cfg.config_version, cfg.config_hash)
     return app
@@ -112,6 +135,48 @@ def load_books(ledger: Ledger, cfg: Settings) -> dict[int, Book]:
             continue
         books[leverage] = _book_from_row(row, ledger.open_position_rows(leverage))
     return books
+
+
+def load_research(ledger: Ledger, cfg: Settings) -> dict[str, Book]:
+    """Wide-stop and 4h-agreement books. They do not replace 3x, 5x, or 10x."""
+    specs = (
+        ("wide", WIDE_VARIANT, cfg.wide_leverage, cfg.wide_stop_atr, True, False),
+        ("4h", CONFIRM_VARIANT, cfg.confirm_leverage, None, False, True),
+    )
+    books: dict[str, Book] = {}
+    for tag, book_id, leverage, stop, trail, confirm in specs:
+        row = ledger.variant_row(book_id)
+        positions = ledger.open_position_rows(book_id)
+        if row is None:
+            books[tag] = _research_fresh(
+                tag, book_id, leverage, stop, trail, confirm, cfg.starting_equity
+            )
+            continue
+        books[tag] = _hydrate(leverage, tag, tag, book_id, stop, trail, confirm, row, positions)
+    return books
+
+
+def each_book(app: App) -> list[Book]:
+    return list(app.books.values()) + list(app.research.values())
+
+
+def _research_fresh(
+    tag: str,
+    book_id: int,
+    leverage: int,
+    stop: Decimal | None,
+    trail: bool,
+    confirm: bool,
+    equity: Decimal,
+) -> Book:
+    book = fresh_book(leverage, equity)
+    book.tag = tag
+    book.strategy = tag
+    book.book_id = book_id
+    book.stop_multiple = stop
+    book.trail = trail
+    book.confirm_4h = confirm
+    return book
 
 
 def note_config_hash(ledger: Ledger, version: str, config_hash: str) -> None:
@@ -157,7 +222,7 @@ def run_cycle(app: App, now: datetime) -> None:
         log.warning("universe skip %s not in metaAndAssetCtxs", name)
     freeze = _freeze_state(app, now_ms)
     states = _coin_states(app, assets, now_ms, ts, freeze)
-    marks = _marks(states, app.books)
+    marks = _marks(states, each_book(app))
     _funding_and_exits(app, states, now_ms, ts)
     _halts(app, marks, now, app.kill_path.is_file())
     if app.kill_path.is_file():
@@ -196,14 +261,35 @@ def _restore(app: App) -> None:
 
 
 def _book_from_row(row: object, pos_rows: list[object]) -> Book:
+    leverage = int(row["variant"])
+    return _hydrate(leverage, str(leverage), "baseline", 0, None, False, False, row, pos_rows)
+
+
+def _hydrate(
+    leverage: int,
+    tag: str,
+    strategy: str,
+    book_id: int,
+    stop: Decimal | None,
+    trail: bool,
+    confirm: bool,
+    row: object,
+    pos_rows: list[object],
+) -> Book:
     book = Book(
-        leverage=int(row["variant"]),
+        leverage=leverage,
         cash=d(row["cash"]),
         realized=d(row["realized"]),
         positions={},
         day_key=str(row["day_key"]),
         day_start_equity=d(row["day_start_equity"]),
         halt_reason=str(row["halt_reason"]),
+        tag=tag,
+        strategy=strategy,
+        book_id=book_id,
+        stop_multiple=stop,
+        trail=trail,
+        confirm_4h=confirm,
     )
     for pos_row in pos_rows:
         pos = _position_from_row(pos_row)
@@ -276,8 +362,40 @@ def _coin_states(
                 bids, asks = parsed
                 book_ok = True
         _record_filter(app, asset, view, freeze, ts, now_ms)
-        states.append(CoinState(asset, candles, view, bids, asks, book_ok))
+        states.append(
+            CoinState(asset, candles, view, bids, asks, book_ok, _trend_4h(app, asset.name, now_ms))
+        )
     return states
+
+
+def _trend_4h(app: App, coin: str, now_ms: int) -> str:
+    candles = _refresh_4h(app, coin, now_ms)
+    if not candles:
+        return "unready"
+    return trend_bias([candle.close for candle in candles], app.cfg.ema_fast, app.cfg.ema_slow)
+
+
+def _refresh_4h(app: App, coin: str, now_ms: int) -> list[Candle] | None:
+    existing = app.candles_4h.get(coin)
+    if existing and now_ms - existing[-1].t < 4 * 3_600_000:
+        return existing
+    start = now_ms - 120 * 4 * 3_600_000
+    try:
+        payload = app.source.info(
+            {
+                "type": "candleSnapshot",
+                "req": {"coin": coin, "interval": "4h", "startTime": start, "endTime": now_ms},
+            }
+        )
+        fresh = parse_candles(payload)
+    except DataError:
+        return existing
+    merged = {candle.t: candle for candle in (existing or [])}
+    for candle in fresh:
+        merged[candle.t] = candle
+    ordered = [merged[key] for key in sorted(merged)]
+    app.candles_4h[coin] = ordered[-120:]
+    return app.candles_4h[coin]
 
 
 def _refresh_candles(app: App, coin: str, now_ms: int) -> list[Candle] | None:
@@ -312,7 +430,7 @@ def _fetch_book(app: App, coin: str) -> tuple[tuple[Level, ...], tuple[Level, ..
 
 
 def _held(app: App, coin: str) -> bool:
-    return any(coin in book.positions for book in app.books.values())
+    return any(coin in book.positions for book in each_book(app))
 
 
 def _record_filter(
@@ -369,9 +487,9 @@ def _record_filter(
     )
 
 
-def _marks(states: list[CoinState], books: dict[int, Book]) -> dict[str, Decimal]:
+def _marks(states: list[CoinState], books: list[Book]) -> dict[str, Decimal]:
     marks = {state.asset.name: state.asset.mark for state in states}
-    for book in books.values():
+    for book in books:
         for coin, pos in book.positions.items():
             marks.setdefault(coin, pos.entry)
     return marks
@@ -379,12 +497,18 @@ def _marks(states: list[CoinState], books: dict[int, Book]) -> dict[str, Decimal
 
 def _funding_and_exits(app: App, states: list[CoinState], now_ms: int, ts: str) -> None:
     for state in states:
-        for book in app.books.values():
+        for book in each_book(app):
             pos = book.positions.get(state.asset.name)
             if pos is None:
                 continue
             _charge_funding(app, book, pos, state, now_ms, ts)
             _refresh_liq(pos, state.asset)
+            if (
+                book.trail
+                and book.stop_multiple is not None
+                and tighten_stop(pos, state.asset.mark, state.view.atr, book.stop_multiple)
+            ):
+                _touch_position(app, pos)
             kind = exit_kind(
                 pos,
                 state.asset.mark,
@@ -413,7 +537,7 @@ def _charge_funding(
         apply_funding(pos, payment, hour)
         log.info(
             "funding variant=%s coin=%s hour=%s rate=%s payment=%s source=%s",
-            book.leverage,
+            book.variant_key(),
             pos.coin,
             hour,
             s(rate),
@@ -426,7 +550,7 @@ def _charge_funding(
                 now_ms,
                 app.cfg.config_version,
                 app.cfg.config_hash,
-                book.leverage,
+                book.variant_key(),
                 pos.coin,
                 s(rate),
                 s(payment),
@@ -454,9 +578,10 @@ def _rate_for(rates: dict[int, Decimal], hour: int, fallback: Decimal) -> tuple[
 
 
 def _refresh_liq(pos: Position, asset: Asset) -> None:
-    if pos.isolated_margin <= 0 or pos.qty <= 0:
+    """Keep the entry-time liquidation price. Recomputing from the mark makes it drift."""
+    if pos.initial_margin <= 0 or pos.qty <= 0 or pos.entry <= 0:
         return
-    pos.liq = liquidation_price(pos.side, asset.mark, pos.qty, pos.isolated_margin, asset.tiers)
+    pos.liq = liquidation_price(pos.side, pos.entry, pos.qty, pos.initial_margin, asset.tiers)
 
 
 def _touch_position(app: App, pos: Position) -> None:
@@ -468,6 +593,7 @@ def _touch_position(app: App, pos: Position) -> None:
         s(pos.funding),
         s(pos.liq),
         pos.last_funding_hour,
+        s(pos.stop),
     )
 
 
@@ -482,10 +608,12 @@ def _close(
     *,
     force: bool,
 ) -> None:
-    _one_path(app, book.leverage, pos, state.asset.mark, state.view.atr, now_ms, closed=True)
+    _one_path(app, book.variant_key(), pos, state.asset.mark, state.view.atr, now_ms, closed=True)
     levels = state.bids if pos.side == 1 else state.asks
     if not levels:
-        log.warning("exit unfilled variant=%s coin=%s reason=%s", book.leverage, pos.coin, reason)
+        log.warning(
+            "exit unfilled variant=%s coin=%s reason=%s", book.variant_key(), pos.coin, reason
+        )
         return
     walked = walk_book(
         levels,
@@ -496,7 +624,9 @@ def _close(
         force=force,
     )
     if walked is None:
-        log.warning("exit unfilled variant=%s coin=%s reason=%s", book.leverage, pos.coin, reason)
+        log.warning(
+            "exit unfilled variant=%s coin=%s reason=%s", book.variant_key(), pos.coin, reason
+        )
         return
     exit_fee = walked.notional * app.cfg.taker_rate
     row_id = pos.row_id
@@ -518,7 +648,7 @@ def _close(
         )
     _trade(
         app,
-        book.leverage,
+        book.variant_key(),
         pos.coin,
         side_name,
         "close",
@@ -529,10 +659,10 @@ def _close(
         ts,
         now_ms,
     )
-    _action(app, book.leverage, pos.coin, "close", close_reason, ts, now_ms)
+    _action(app, book.variant_key(), pos.coin, "close", close_reason, ts, now_ms)
     log.info(
         "fill variant=%s coin=%s action=close reason=%s qty=%s vwap=%s fee=%s pnl=%s",
-        book.leverage,
+        book.variant_key(),
         pos.coin,
         close_reason,
         s(walked.qty),
@@ -544,22 +674,26 @@ def _close(
 
 def _halts(app: App, marks: dict[str, Decimal], now: datetime, kill: bool) -> None:
     day = now.astimezone(UTC).strftime("%Y-%m-%d")
-    for book in app.books.values():
+    for book in each_book(app):
         equity = book_equity(book, marks)
         before = book.halt_reason
         update_halt(book, equity, day, app.cfg.daily_loss_halt_pct, kill)
         if book.halt_reason != before:
-            log.warning("halt variant=%s reason=%s", book.leverage, book.halt_reason or "clear")
+            log.warning(
+                "halt variant=%s reason=%s", book.variant_key(), book.halt_reason or "clear"
+            )
 
 
 def _flatten(app: App, states: list[CoinState], now_ms: int, ts: str) -> None:
     by_name = {state.asset.name: state for state in states}
-    for book in app.books.values():
+    for book in each_book(app):
         for coin in list(book.positions):
             state = by_name.get(coin)
             pos = book.positions.get(coin)
             if state is None or pos is None or not state.book_ok:
-                log.warning("kill flatten waiting for book variant=%s coin=%s", book.leverage, coin)
+                log.warning(
+                    "kill flatten waiting for book variant=%s coin=%s", book.variant_key(), coin
+                )
                 continue
             _close(app, book, state, pos, "kill", now_ms, ts, force=True)
 
@@ -572,28 +706,32 @@ def _entries(
     marks: dict[str, Decimal],
 ) -> None:
     for state in states:
-        for leverage, book in app.books.items():
-            _one_entry(app, book, state, leverage, now_ms, ts, marks)
+        for book in each_book(app):
+            _one_entry(app, book, state, now_ms, ts, marks)
 
 
 def _one_entry(
     app: App,
     book: Book,
     state: CoinState,
-    leverage: int,
     now_ms: int,
     ts: str,
     marks: dict[str, Decimal],
 ) -> None:
+    variant = book.variant_key()
     if state.view.entry not in ("long", "short"):
-        _action(app, leverage, state.asset.name, "skip", skip_reason(state.view), ts, now_ms)
+        _action(app, variant, state.asset.name, "skip", skip_reason(state.view), ts, now_ms)
+        return
+    confirm = _confirm_skip(book, state)
+    if confirm:
+        _action(app, variant, state.asset.name, "skip", confirm, ts, now_ms)
         return
     blocked = _entry_blocked(app, book, state.asset.name)
     if blocked:
-        _action(app, leverage, state.asset.name, "skip", blocked, ts, now_ms)
+        _action(app, variant, state.asset.name, "skip", blocked, ts, now_ms)
         return
     if not state.book_ok:
-        _action(app, leverage, state.asset.name, "skip", "empty_book", ts, now_ms)
+        _action(app, variant, state.asset.name, "skip", "empty_book", ts, now_ms)
         return
     side = 1 if state.view.entry == "long" else -1
     levels = state.asks if side == 1 else state.bids
@@ -604,20 +742,21 @@ def _one_entry(
         cash=book.cash,
         atr_value=atr_value,
         tiers=state.asset.tiers,
-        leverage=leverage,
+        leverage=book.leverage,
         sz_decimals=state.asset.sz_decimals,
         levels=levels,
         cfg=app.cfg,
+        stop_atr_multiple=book.stop_multiple,
     )
     if plan is None:
-        _action(app, leverage, state.asset.name, "skip", why, ts, now_ms)
+        _action(app, variant, state.asset.name, "skip", why, ts, now_ms)
         return
-    plan, why = _apply_level_stop(app, state, side, leverage, plan)
+    plan, why = _apply_level_stop(app, book, state, side, plan)
     if plan is None:
-        _action(app, leverage, state.asset.name, "skip", why, ts, now_ms)
+        _action(app, variant, state.asset.name, "skip", why, ts, now_ms)
         return
     if _blocked_into_level(app, state, side, plan.vwap):
-        _action(app, leverage, state.asset.name, "skip", "into_level", ts, now_ms)
+        _action(app, variant, state.asset.name, "skip", "into_level", ts, now_ms)
         return
     pos = open_position(
         book,
@@ -630,10 +769,10 @@ def _one_entry(
         app.cfg.config_version,
         app.cfg.config_hash,
     )
-    pos.row_id = app.ledger.insert_position(_position_values(book.leverage, pos))
+    pos.row_id = app.ledger.insert_position(_position_values(variant, pos))
     _trade(
         app,
-        leverage,
+        variant,
         state.asset.name,
         "long" if side == 1 else "short",
         "open",
@@ -644,10 +783,10 @@ def _one_entry(
         ts,
         now_ms,
     )
-    _action(app, leverage, state.asset.name, "open", "entry", ts, now_ms)
+    _action(app, variant, state.asset.name, "open", "entry", ts, now_ms)
     log.info(
         "fill variant=%s coin=%s action=open side=%s qty=%s vwap=%s stop=%s liq=%s fee=%s",
-        leverage,
+        variant,
         state.asset.name,
         "long" if side == 1 else "short",
         s(plan.qty),
@@ -658,11 +797,21 @@ def _one_entry(
     )
 
 
+def _confirm_skip(book: Book, state: CoinState) -> str:
+    if not book.confirm_4h:
+        return ""
+    if state.trend_4h == "unready":
+        return "4h_unready"
+    if state.trend_4h != state.view.entry:
+        return "4h_disagree"
+    return ""
+
+
 def _apply_level_stop(
     app: App,
+    book: Book,
     state: CoinState,
     side: int,
-    leverage: int,
     plan: object,
 ) -> tuple[object | None, str]:
     if not app.cfg.levels.place_stop_beyond:
@@ -676,9 +825,9 @@ def _apply_level_stop(
         levels=levels,  # type: ignore[arg-type]
         buffer=buffer,
         sz_decimals=state.asset.sz_decimals,
-        leverage=leverage,
+        leverage=book.leverage,
         tiers=state.asset.tiers,
-        cash=app.books[leverage].cash,
+        cash=book.cash,
         cfg=app.cfg,
     )
 
@@ -699,23 +848,29 @@ def _blocked_into_level(app: App, state: CoinState, side: int, entry: Decimal) -
 def _track_paths(app: App, states: list[CoinState], now_ms: int) -> None:
     atrs = {state.asset.name: state.view.atr for state in states}
     marks = {state.asset.name: state.asset.mark for state in states}
-    for book in app.books.values():
+    for book in each_book(app):
         for coin, pos in book.positions.items():
             _one_path(
-                app, book.leverage, pos, marks.get(coin, pos.entry), atrs.get(coin), now_ms, False
+                app,
+                book.variant_key(),
+                pos,
+                marks.get(coin, pos.entry),
+                atrs.get(coin),
+                now_ms,
+                False,
             )
 
 
 def _one_path(
     app: App,
-    leverage: int,
+    leverage: int | str,
     pos: Position,
     mark: Decimal,
     atr_value: Decimal | None,
     now_ms: int,
     closed: bool,
 ) -> None:
-    key = (leverage, pos.coin, pos.opened_ms)
+    key = (str(leverage), pos.coin, pos.opened_ms)
     mae, mfe = app.paths.get(key, (ZERO, ZERO))
     if atr_value is not None and atr_value > 0:
         move = (mark - pos.entry) / atr_value * Decimal(pos.side)
@@ -781,7 +936,7 @@ def _entry_blocked(app: App, book: Book, coin: str) -> str:
     return ""
 
 
-def _position_values(leverage: int, pos: Position) -> tuple[object, ...]:
+def _position_values(leverage: int | str, pos: Position) -> tuple[object, ...]:
     return (
         leverage,
         pos.coin,
@@ -809,7 +964,7 @@ def _position_values(leverage: int, pos: Position) -> tuple[object, ...]:
 
 def _trade(
     app: App,
-    leverage: int,
+    leverage: int | str,
     coin: str,
     side_name: str,
     action: str,
@@ -842,7 +997,7 @@ def _trade(
 
 def _action(
     app: App,
-    leverage: int,
+    leverage: int | str,
     coin: str,
     action: str,
     reason: str,
@@ -866,10 +1021,10 @@ def _action(
 
 
 def _save_books(app: App) -> None:
-    for book in app.books.values():
+    for book in each_book(app):
         app.ledger.save_variant(
             (
-                book.leverage,
+                book.variant_key(),
                 s(book.cash),
                 s(book.realized),
                 book.day_key,
@@ -900,7 +1055,7 @@ def _snapshots(
             )
         )
         app.ledger.upsert_mark(state.asset.name, s(state.asset.mark), ts, now_ms)
-    for book in app.books.values():
+    for book in each_book(app):
         equity = book_equity(book, marks)
         unreal = book_unrealized(book, marks)
         app.ledger.insert_equity(
@@ -909,7 +1064,7 @@ def _snapshots(
                 now_ms,
                 app.cfg.config_version,
                 app.cfg.config_hash,
-                book.leverage,
+                book.variant_key(),
                 s(equity),
                 s(book.cash),
                 s(book.realized),
@@ -957,10 +1112,27 @@ def _liquidation_total(app: App, now_ms: int) -> tuple[Decimal, int]:
         except DataError:
             failed += 1
             continue
-        notional, prints = liquidation_notional(payload, now_ms, window_ms)
+        _cache_contracts(app, inst_ids(payload))
+        notional, prints = liquidation_notional(payload, now_ms, window_ms, app.contract_specs)
         app.liq_families[family] = (notional, prints)
         total += notional
     return total, failed
+
+
+def _cache_contracts(app: App, ids: tuple[str, ...]) -> None:
+    for inst_id in ids:
+        if inst_id in app.contract_specs:
+            continue
+        try:
+            payload = app.source.get_json(instruments_url(inst_id))
+        except DataError:
+            log.warning("liquidation spec unavailable inst=%s", inst_id)
+            continue
+        spec = parse_contract(payload)
+        if spec is None:
+            log.warning("liquidation spec unreadable inst=%s", inst_id)
+            continue
+        app.contract_specs[inst_id] = spec
 
 
 def _poll_whales(app: App, states: list[CoinState], now_ms: int, ts: str) -> None:

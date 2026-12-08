@@ -96,6 +96,9 @@ class Settings:
     promotion_max_drawdown: Decimal
     levels: LevelSettings
     macro_events: tuple[MacroEvent, ...]
+    wide_stop_atr: Decimal
+    wide_leverage: int
+    confirm_leverage: int
 
 
 def load_settings(path: Path) -> Settings:
@@ -152,6 +155,7 @@ def _build(
     freeze = _map(raw, "liquidation_freeze")
     whales = _map(raw, "whales")
     promo = _map(raw, "promotion")
+    research = _map(raw, "research_books")
     interval = str(regime["candle_interval"])
     if interval != "1h":
         raise ValueError("candle_interval must be 1h")
@@ -206,6 +210,9 @@ def _build(
         promotion_max_drawdown=d(promo["max_drawdown_fraction_of_start"]),
         levels=_level_settings(raw),
         macro_events=events,
+        wide_stop_atr=d(research["wide_stop_atr_multiple"]),
+        wide_leverage=int(str(research["wide_leverage"])),
+        confirm_leverage=int(str(research["confirm_leverage"])),
     )
 
 
@@ -290,3 +297,5 @@ def _validate(cfg: Settings) -> None:
         raise ValueError("ema_slow must be greater than ema_fast")
     if cfg.whale_poll_per_cycle < 1:
         raise ValueError("whale poll_per_cycle must be at least 1")
+    if cfg.wide_stop_atr <= 0 or cfg.wide_leverage < 1 or cfg.confirm_leverage < 1:
+        raise ValueError("research book leverage and stop must be positive")

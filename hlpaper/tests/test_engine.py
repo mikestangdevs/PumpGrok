@@ -9,6 +9,8 @@ from pathlib import Path
 from hlpaper.engine import boot, run_cycle
 from hlpaper.ledger import SCHEMA, Ledger
 from hlpaper.macro import MacroEvent
+from hlpaper.models import CONFIRM_VARIANT, WIDE_VARIANT, Position
+from hlpaper.portfolio import tighten_stop
 from tests.support import NOW, FakeSource, book_payload, candle_rows, meta_payload, settings
 
 
@@ -40,12 +42,14 @@ def test_cycle_opens_at_the_book_not_the_mark(tmp_path: Path) -> None:
     app = _app(tmp_path, source)
     run_cycle(app, NOW)
     opens = app.ledger.query("SELECT * FROM trades WHERE action = 'open'")
-    assert len(opens) == 3
+    baseline = [row for row in opens if row["variant"] in (3, 5, 10)]
+    assert len(baseline) == 3
     for row in opens:
         assert row["price"] == "100.5"
         assert row["config_version"] == app.cfg.config_version
         assert row["price"] != "100"
-    assert {row["variant"] for row in opens} == {3, 5, 10}
+    assert {row["variant"] for row in baseline} == {3, 5, 10}
+    assert {row["variant"] for row in opens} >= {3, 5, 10, WIDE_VARIANT, CONFIRM_VARIANT}
     decisions = app.ledger.query("SELECT entry_bias, reasons FROM decisions")
     assert decisions[0]["entry_bias"] == "long"
     features = app.ledger.query("SELECT COUNT(*) AS n FROM level_features")
@@ -78,7 +82,16 @@ def test_liquidation_wave_blocks_entries(tmp_path: Path) -> None:
     source = FakeSource()
     source.okx = {
         "data": [
-            {"details": [{"bkPx": "100", "sz": "1000000", "ts": str(int(NOW.timestamp() * 1000))}]}
+            {
+                "instId": "BTC-USDT-SWAP",
+                "details": [
+                    {
+                        "bkPx": "100",
+                        "sz": "20000000",
+                        "ts": str(int(NOW.timestamp() * 1000)),
+                    }
+                ],
+            }
         ]
     }
     cfg = settings(
@@ -188,7 +201,8 @@ def test_macro_freeze_blocks_entries_and_keeps_the_open_stop(tmp_path: Path) -> 
         for row in app.ledger.query("SELECT reason FROM variant_actions")
         if "macro_freeze" in str(row["reason"])
     ]
-    assert reasons == ["filter:macro_freeze:FOMC"] * 3
+    assert reasons
+    assert set(reasons) == {"filter:macro_freeze:FOMC"}
     tagged = app.ledger.query("SELECT event_tag, entry_bias FROM decisions ORDER BY id")
     assert tagged[-1]["event_tag"] == "FOMC"
     assert tagged[-1]["entry_bias"] == "flat"
@@ -206,3 +220,67 @@ def test_nfp_is_logged_and_does_not_block(tmp_path: Path) -> None:
     assert "macro_freeze" not in str(reasons[0]["reasons"])
     skips = app.ledger.query("SELECT reason FROM variant_actions WHERE action = 'skip'")
     assert all("macro_freeze" not in str(row["reason"]) for row in skips)
+
+
+def test_displayed_liq_stays_on_the_entry_fill(tmp_path: Path) -> None:
+    source = FakeSource()
+    cfg = _quiet_cfg(macro_events=())
+    ledger = Ledger(tmp_path / "book.sqlite", cfg.config_version, cfg.config_hash)
+    app = boot(cfg, source, ledger, tmp_path / "KILL")
+    run_cycle(app, NOW)
+    liq = app.books[3].positions["BTC"].liq
+    source.meta = meta_payload(mark="150")
+    source.book = book_payload(bid="150", ask="150.5")
+    run_cycle(app, NOW + timedelta(minutes=30))
+    assert app.books[3].positions["BTC"].liq == liq
+
+
+def test_wide_trail_only_tightens_and_4h_can_disagree(tmp_path: Path) -> None:
+    source = FakeSource()
+    source.candles_4h = candle_rows(end="100", step="0.999")
+    cfg = _quiet_cfg(macro_events=())
+    ledger = Ledger(tmp_path / "book.sqlite", cfg.config_version, cfg.config_hash)
+    app = boot(cfg, source, ledger, tmp_path / "KILL")
+    run_cycle(app, NOW)
+    assert "BTC" in app.books[3].positions
+    assert "BTC" not in app.research["4h"].positions
+    reasons = {
+        row["reason"]
+        for row in app.ledger.query(
+            "SELECT reason FROM variant_actions WHERE variant = ?", (CONFIRM_VARIANT,)
+        )
+    }
+    assert "4h_disagree" in reasons
+    wide = app.research["wide"].positions["BTC"]
+    initial = wide.stop
+    assert tighten_stop(wide, wide.entry * Decimal("1.05"), Decimal("1"), Decimal("2.75"))
+    tightened = wide.stop
+    assert tightened > initial
+    assert not tighten_stop(wide, wide.entry, Decimal("1"), Decimal("2.75"))
+    assert wide.stop == tightened
+
+
+def test_trail_helper_ignores_a_looser_short_stop() -> None:
+    pos = Position(
+        coin="BTC",
+        side=-1,
+        qty=Decimal(1),
+        entry=Decimal(100),
+        stop=Decimal(110),
+        liq=Decimal(130),
+        leverage=3,
+        isolated_margin=Decimal(10),
+        initial_margin=Decimal(10),
+        fees=Decimal(0),
+        funding=Decimal(0),
+        opened_ts="",
+        opened_ms=0,
+        last_funding_hour=0,
+        config_version="",
+        config_hash="",
+    )
+    assert tighten_stop(pos, Decimal(90), Decimal(2), Decimal("2.75"))
+    held = pos.stop
+    assert held < Decimal(110)
+    assert not tighten_stop(pos, Decimal(100), Decimal(2), Decimal("2.75"))
+    assert pos.stop == held

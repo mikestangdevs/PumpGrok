@@ -102,6 +102,26 @@ def margin_breached(pos: Position, mark: Decimal, tiers: tuple[Tier, ...]) -> bo
     return pos.isolated_margin <= maintenance_required(mark, pos.qty, tiers)
 
 
+def tighten_stop(
+    pos: Position, mark: Decimal, atr_value: Decimal | None, multiple: Decimal
+) -> bool:
+    """Move a trail stop toward price. A looser candidate is ignored."""
+    if atr_value is None or atr_value <= 0 or multiple <= 0 or mark <= 0:
+        return False
+    dist = atr_value * multiple
+    if pos.side == 1:
+        candidate = mark - dist
+        if candidate > pos.stop:
+            pos.stop = candidate
+            return True
+        return False
+    candidate = mark + dist
+    if candidate < pos.stop:
+        pos.stop = candidate
+        return True
+    return False
+
+
 def exit_kind(pos: Position, mark: Decimal, trend: str, breached: bool) -> str | None:
     """Why a position should leave, or None to hold. Flat trend does not exit."""
     if breached or _mark_through_liq(pos, mark):

@@ -73,7 +73,7 @@ Leverage is not silently lowered.
 ## Strategy
 
 This is a starting idea. It is config-driven and unproven. Defaults live in
-`config/default.yaml` (`config_version: 2026-12-05.3`). Bump
+`config/default.yaml` (`config_version: 2026-12-07.1`). Bump
 `config_version` when the numbers change. If the file bytes change under the
 same version, the process logs a warning.
 
@@ -125,7 +125,21 @@ https://hyperliquid.gitbook.io/hyperliquid-docs/trading/margin-tiers
 https://hyperliquid.gitbook.io/hyperliquid-docs/trading/liquidations
 
 Paper notionals sit far below the published tier bounds (tens of millions of
-USD). The tier at the liquidation notional is still recomputed.
+USD). The liquidation price is computed once from the fill and the initial
+isolated margin. It is not recomputed from later marks, so the displayed
+price does not drift. The 2x stop-distance skip uses that same entry price.
+
+## Two extra paper books
+
+`wide` and `4h` sit beside the 3x, 5x, and 10x books. They do not change
+those books' stops, filters, or leverage. Both use 3x margin, 1 percent
+risk, and their own report section.
+
+`wide` places the initial stop at 2.75 ATR and trails it. The trail only
+moves in the direction that tightens the stop.
+
+`4h` takes the same 1h EMA20/50 entry, and only when the 4h EMA20/50 trend
+points the same way. A flat or unready 4h trend skips that book.
 
 Other risk defaults: at most 2 open positions per variant, one position per
 coin per variant, and a daily loss halt at 5 percent of that variant's equity
@@ -154,16 +168,21 @@ Funding is hourly. Payment is `side * qty * oracle * hourly_rate` (mark if
 oracle is missing). A positive rate means longs pay. The settled rate from
 `fundingHistory` is used when that hour is present; otherwise the predicted
 `funding` field on the asset context is used and the log says so. The payment
-comes out of isolated margin, which moves the liquidation price.
+comes out of isolated margin. A margin breach can still exit the position.
+The stored liquidation price stays the entry calculation.
 
 Each variant walks the same book snapshot as its own account. They do not
 consume each other's depth.
 
 ## Liquidation-wave cross-check
 
-OKX's public liquidation-orders endpoint is included. It is keyless. The
-default freeze is 50 million USD of BTC-USDT, ETH-USDT, and SOL-USDT swap
-prints inside 15 minutes, then 30 minutes with no new entries.
+OKX's public liquidation-orders endpoint is included. It is keyless. Print
+size `sz` is a contract count. Coin size is `sz * ctVal * ctMult` from the
+public instruments endpoint, cached per instrument. The default freeze is
+50 million USD of BTC-USDT, ETH-USDT, and SOL-USDT swap prints inside 15
+minutes, then 30 minutes with no new entries. On 2026-12-08 those contract
+values were 0.01 BTC, 0.1 ETH, and 1 SOL. Treating `sz` as coins made BTC
+notionals about 100 times too large.
 
 This is a cross-venue stress proxy, not Hyperliquid's own liquidation feed.
 If every family request fails, the process logs that and does not treat the
@@ -205,7 +224,7 @@ ATR stop past the nearest level instead of onto it, and resizes the trade so
 risk stays 1 percent. `block_into_level` skips an entry that is already within
 `into_level_atr` of a level in front of the trade. Either flag changes orders,
 The loader refuses either flag while `config_version` is `2026-12-05.1`.
-This file is `2026-12-05.3`. Both flags stay off.
+This file is `2026-12-07.1`. Both flags stay off.
 
 Timeframes from `candleSnapshot`: 1m, 5m, 15m, 30m, 1h, 4h, 1d, 1w. The 1h
 series is the one the regime filter already fetches. The others are cached.

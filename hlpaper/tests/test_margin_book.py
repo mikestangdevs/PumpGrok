@@ -40,6 +40,20 @@ def test_isolated_liq_price_matches_the_closed_form() -> None:
     assert short_px == price * (1 + Decimal(1) / 10) / (1 + rate)
 
 
+def test_kbonk_10x_liq_is_about_0_00177_from_entry() -> None:
+    """10x on a 10x tier. Entry 0.001868 -> liq = entry * 18/19, about 0.00177."""
+    tiers = (Tier(ZERO, 10), Tier(Decimal("20000000"), 5))
+    entry = Decimal("0.001868")
+    qty = Decimal("100000")
+    margin = entry * qty / Decimal(10)
+    liq = liquidation_price(1, entry, qty, margin, tiers)
+    assert abs(liq - Decimal("0.00177")) < Decimal("0.00001")
+    # Liq distance / 2.1 is the stop distance the example compares against.
+    assert (entry - liq) / Decimal("2.1") > 0
+    drifted = liquidation_price(1, entry * Decimal("1.2"), qty, margin, tiers)
+    assert drifted != liq
+
+
 def test_walk_is_vwap_of_the_book() -> None:
     asks = (
         Level(Decimal("100"), Decimal(1)),

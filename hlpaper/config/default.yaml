@@ -1,4 +1,4 @@
-config_version: "2026-12-05.3"
+config_version: "2026-12-07.1"
 starting_equity_usd: "10000"
 loop_seconds: 60
 request_gap_seconds: "0.2"
@@ -53,6 +53,10 @@ liquidation_freeze:
     - SOL-USDT
 macro_freeze:
   calendar: macro_calendar.yaml
+research_books:
+  wide_stop_atr_multiple: "2.75"
+  wide_leverage: 3
+  confirm_leverage: 3
 whales:
   enabled: true
   count: 12

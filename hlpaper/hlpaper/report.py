@@ -11,6 +11,7 @@ from .config import Settings
 from .decimals import ZERO, d, s
 from .ledger import Ledger
 from .macro import status_lines
+from .models import CONFIRM_VARIANT, WIDE_VARIANT
 
 _US_NOTE = (
     "Hyperliquid's terms likely exclude US persons. Any live step needs a separate "
@@ -54,8 +55,8 @@ def render_report(ledger: Ledger, cfg: Settings) -> str:
     if extra:
         lines.append("other config versions in the trade ledger: " + ", ".join(extra))
         lines.append("")
-    for leverage in cfg.leverages:
-        lines.extend(_variant_section(ledger, cfg, leverage))
+    for key, label in _book_labels(cfg):
+        lines.extend(_variant_section(ledger, cfg, key, label))
         lines.append("")
     lines.extend(_whale_section(ledger, cfg))
     lines.append("")
@@ -80,12 +81,12 @@ def render_status(
     total_realized = ZERO
     total_unreal = ZERO
     total_today = 0
-    for leverage in cfg.leverages:
-        realized, unreal, today_n, halt, positions = _status_variant(ledger, leverage, today)
+    for key, label in _book_labels(cfg):
+        realized, unreal, today_n, halt, positions = _status_variant(ledger, key, today)
         total_realized += realized
         total_unreal += unreal
         total_today += today_n
-        lines.append(f"variant {leverage}:")
+        lines.append(label.replace(" isolated", "") + ":")
         lines.append(f"  today_trades: {today_n}")
         lines.append(f"  realized_pnl_usd: {s(realized)}")
         lines.append(f"  unrealized_pnl_usd: {s(unreal)}")
@@ -100,8 +101,15 @@ def render_status(
     return "\n".join(lines) + "\n"
 
 
+def _book_labels(cfg: Settings) -> list[tuple[int | str, str]]:
+    rows: list[tuple[int | str, str]] = [(lev, f"variant {lev}x isolated") for lev in cfg.leverages]
+    rows.append((WIDE_VARIANT, f"variant wide {cfg.wide_leverage}x isolated"))
+    rows.append((CONFIRM_VARIANT, f"variant 4h {cfg.confirm_leverage}x isolated"))
+    return rows
+
+
 def _status_variant(
-    ledger: Ledger, leverage: int, today: str
+    ledger: Ledger, leverage: int | str, today: str
 ) -> tuple[Decimal, Decimal, int, str, str]:
     realized = _sum_pnl(ledger, leverage, None)
     unreal = _open_unrealized(ledger, leverage)
@@ -112,7 +120,7 @@ def _status_variant(
     return realized, unreal, today_n, halt, text
 
 
-def _variant_section(ledger: Ledger, cfg: Settings, leverage: int) -> list[str]:
+def _variant_section(ledger: Ledger, cfg: Settings, leverage: int | str, label: str) -> list[str]:
     closes = _closes(ledger, cfg.config_version, leverage)
     pnls = [d(row["realized_pnl"]) for row in closes]
     snaps = ledger.query(
@@ -134,7 +142,7 @@ def _variant_section(ledger: Ledger, cfg: Settings, leverage: int) -> list[str]:
     state = ledger.variant_row(leverage)
     if state is not None:
         halt = str(state["halt_reason"])
-    lines = [f"variant {leverage}x isolated:"]
+    lines = [label + ":"]
     lines.append(f"  closed_trades: {len(pnls)}")
     lines.append(f"  realized_pnl_usd: {s(sum(pnls, ZERO))}")
     lines.append(f"  unrealized_pnl_usd: {s(_open_unrealized(ledger, leverage))}")

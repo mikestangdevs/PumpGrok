@@ -406,14 +406,16 @@ class Ledger:
         funding: str,
         liq: str,
         hour: int,
+        stop: str,
     ) -> None:
         self.conn.execute(
             """
             UPDATE positions
-            SET isolated_margin = ?, funding = ?, liq_px = ?, last_funding_hour = ?
+            SET isolated_margin = ?, funding = ?, liq_px = ?, last_funding_hour = ?,
+                stop_px = ?
             WHERE id = ?
             """,
-            (isolated, funding, liq, hour, row_id),
+            (isolated, funding, liq, hour, stop, row_id),
         )
 
     def close_position_row(
@@ -572,14 +574,14 @@ class Ledger:
     def query(self, sql: str, args: tuple[object, ...] = ()) -> list[sqlite3.Row]:
         return list(self.conn.execute(sql, args))
 
-    def variant_row(self, leverage: int) -> sqlite3.Row | None:
+    def variant_row(self, variant: int | str) -> sqlite3.Row | None:
         return self.conn.execute(
             "SELECT * FROM variant_state WHERE variant = ?",
-            (leverage,),
+            (variant,),
         ).fetchone()
 
-    def open_position_rows(self, leverage: int) -> list[sqlite3.Row]:
+    def open_position_rows(self, variant: int | str) -> list[sqlite3.Row]:
         return self.query(
             "SELECT * FROM positions WHERE variant = ? AND status = 'open'",
-            (leverage,),
+            (variant,),
         )

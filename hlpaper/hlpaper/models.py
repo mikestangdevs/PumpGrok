@@ -92,6 +92,11 @@ class Position:
     row_id: int | None = None
 
 
+# Ledger ids for the two extra books. They are not leverage.
+WIDE_VARIANT = 103
+CONFIRM_VARIANT = 104
+
+
 @dataclass
 class Book:
     leverage: int
@@ -101,3 +106,13 @@ class Book:
     day_key: str
     day_start_equity: Decimal
     halt_reason: str
+    tag: str = ""
+    strategy: str = "baseline"
+    book_id: int = 0
+    stop_multiple: Decimal | None = None
+    trail: bool = False
+    confirm_4h: bool = False
+
+    def variant_key(self) -> int:
+        """Ledger id. Baseline books keep the leverage integer."""
+        return self.book_id or self.leverage
