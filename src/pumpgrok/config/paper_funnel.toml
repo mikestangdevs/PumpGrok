@@ -4,7 +4,10 @@
 [funnel]
 ledger_path = "var/paper_funnel.sqlite"
 kill_switch_file = "var/desk/KILLSWITCH"
-config_version = "2026-12-05-paper"
+config_version = "2026-12-06-paper-measure"
+# Measurement tag. Gates, sizing, and the flat 100 bps fill are unchanged.
+# Both versions count toward the 14-day clock and the 100-close tally.
+count_versions = ["2026-12-05-paper", "2026-12-06-paper-measure"]
 poll_seconds = 15
 max_evaluations_per_poll = 3
 reevaluate_seconds = 600

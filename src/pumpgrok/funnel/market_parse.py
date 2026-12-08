@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from decimal import Decimal
 
 from pumpgrok.funnel.models import Mark, TokenFacts
@@ -109,6 +110,7 @@ def mark_from(
     markets = _list(_get(rug_row, "markets"))
     holders = _list(_get(rug_row, "topHolders"))
     known = _dict(_get(rug_row, "knownAccounts"))
+    created, change, native = _pair_meta(dex, mint)
     return Mark(
         price,
         liquidity,
@@ -119,7 +121,37 @@ def mark_from(
         top_holder_pct=_largest_holder(holders, known, _pool_ids(markets)),
         lp_locked_pct=_material_lock(_pools(markets), dust_usd, dust_share, cover_share),
         holders=_holder_pairs(holders, known, _pool_ids(markets)),
+        pair_created_at=created,
+        price_change=change,
+        price_native=native,
     )
+
+
+def _pair_meta(payload: object, mint: str) -> tuple[int | None, str, Decimal | None]:
+    best = _deepest(payload, mint)
+    if best is None:
+        return None, "", None
+    return (
+        _count(best.get("pairCreatedAt")),
+        _price_change_text(best.get("priceChange")),
+        _positive(parse_decimal(best.get("priceNative"))),
+    )
+
+
+def _price_change_text(value: object) -> str:
+    if not isinstance(value, dict) or not value:
+        return ""
+    clean: dict[str, str] = {}
+    for key, item in value.items():
+        if not isinstance(key, str):
+            continue
+        number = parse_decimal(item)
+        if number is None:
+            continue
+        clean[key] = format(number, "f")
+    if not clean:
+        return ""
+    return json.dumps(clean, sort_keys=True, separators=(",", ":"))
 
 
 def _dex_metrics(

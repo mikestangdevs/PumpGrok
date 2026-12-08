@@ -7,7 +7,7 @@ from dataclasses import replace
 from decimal import Decimal
 from typing import Protocol
 
-from pumpgrok.funnel.config import FunnelConfig
+from pumpgrok.funnel.config import FunnelConfig, counts_version
 from pumpgrok.funnel.cycle import (
     add_tranche,
     apply_exit,
@@ -22,7 +22,8 @@ from pumpgrok.funnel.judge import current_judge, realized_flags
 from pumpgrok.funnel.kill import kill_switch_engaged
 from pumpgrok.funnel.lab import is_clone, normalize_name
 from pumpgrok.funnel.ledger import Ledger
-from pumpgrok.funnel.models import Judgement, Mark, PollStats, Position, TokenFacts
+from pumpgrok.funnel.measure import exit_atoms, quote_kwargs, remember_mark, remember_shadow
+from pumpgrok.funnel.models import Judgement, Mark, PollStats, Position, TokenFacts, Trade
 from pumpgrok.funnel.sellability import SellQuote, TokenFlags, decide_sellability
 from pumpgrok.funnel.signal_log import record_signal_calls, update_signal_outcomes
 from pumpgrok.funnel.signals import SignalSource
@@ -82,6 +83,8 @@ async def run_once(
     cfg: FunnelConfig,
     clock: Clock,
     signal: SignalSource,
+    *,
+    record_measures: bool = True,
 ) -> PollStats:
     """Exits first, then entries. A kill switch flattens and blocks new buys."""
     now_ms = int(clock.now() * 1000)
@@ -89,7 +92,15 @@ async def run_once(
     record_signal_calls(signal, ledger, ts=ts, now_ms=now_ms)
     kill = kill_switch_engaged(cfg.kill_switch_file)
     positions = ledger.open_positions()
-    closed = await _exit_open(feed, ledger, cfg, clock=clock, positions=positions, kill=kill)
+    closed = await _exit_open(
+        feed,
+        ledger,
+        cfg,
+        clock=clock,
+        positions=positions,
+        kill=kill,
+        record_measures=record_measures,
+    )
     positions = ledger.open_positions()
     halted = _halted(ledger, positions, cfg, ts[:10])
     discovered = await feed.poll_mints()
@@ -134,41 +145,96 @@ async def _exit_open(
     clock: Clock,
     positions: list[Position],
     kill: bool,
+    record_measures: bool,
 ) -> int:
     closed = 0
     now_ms = int(clock.now() * 1000)
     ts = clock.utc_iso()
     for pos in positions:
-        want_creator = (not kill) and _creator_due(pos, cfg, now_ms)
-        mark = await feed.mark(pos.mint, want_creator=want_creator)
-        if mark is None:
-            mark = Mark(None, None, None, None)
-            if not kill:
-                ledger.add_note(ts, f"mark_missing {pos.mint}")
-                continue
-        if mark.dex_status == 200 and mark.pair_present is False:
-            pos.empty_pair_streak += 1
-        elif mark.pair_present is True:
-            pos.empty_pair_streak = 0
-        _shadow_holders(ledger, pos.mint, mark, cfg, now_ms=now_ms, ts=ts)
-        if pos.empty_pair_streak >= cfg.no_price_polls and not kill:
-            trade = book_at_zero(pos, ts=ts, epoch_ms=now_ms)
-            ledger.add_trade(trade)
-            ledger.save_position(pos)
-            closed += 1
-            continue
-        order = consider_mark(pos, mark, cfg, now_ms, kill=kill)
-        if order is None:
-            ledger.save_position(pos)
-            continue
-        trade = apply_exit(pos, order, cfg, ts=ts, epoch_ms=now_ms)
-        await _log_exit_quote(feed, ledger, pos, ts)
+        closed += await _exit_one(
+            feed,
+            ledger,
+            cfg,
+            pos,
+            ts=ts,
+            now_ms=now_ms,
+            kill=kill,
+            record_measures=record_measures,
+        )
+    return closed
+
+
+async def _exit_one(
+    feed: FunnelFeed,
+    ledger: Ledger,
+    cfg: FunnelConfig,
+    pos: Position,
+    *,
+    ts: str,
+    now_ms: int,
+    kill: bool,
+    record_measures: bool,
+) -> int:
+    want_creator = (not kill) and _creator_due(pos, cfg, now_ms)
+    observed = await feed.mark(pos.mint, want_creator=want_creator)
+    _keep_mark(record_measures, ledger, pos, observed, ts=ts, now_ms=now_ms)
+    mark = observed
+    if mark is None:
+        mark = Mark(None, None, None, None)
+        if not kill:
+            ledger.add_note(ts, f"mark_missing {pos.mint}")
+            return 0
+    if mark.dex_status == 200 and mark.pair_present is False:
+        pos.empty_pair_streak += 1
+    elif mark.pair_present is True:
+        pos.empty_pair_streak = 0
+    _shadow_holders(ledger, pos.mint, mark, cfg, now_ms=now_ms, ts=ts)
+    if pos.empty_pair_streak >= cfg.no_price_polls and not kill:
+        trade = book_at_zero(pos, ts=ts, epoch_ms=now_ms)
+        _keep_shadow(record_measures, ledger, trade, None, mark, cfg=cfg, decimals=None)
         ledger.add_trade(trade)
         ledger.save_position(pos)
-        if pos.status == "closed" and trade.pnl_usd is not None:
-            ledger.realize_judge(pos.mint, realized_flags(trade.pnl_usd, trade.reason))
-            closed += 1
-    return closed
+        return 1
+    order = consider_mark(pos, mark, cfg, now_ms, kill=kill)
+    if order is None:
+        ledger.save_position(pos)
+        return 0
+    trade = apply_exit(pos, order, cfg, ts=ts, epoch_ms=now_ms)
+    quote, decimals = await _log_exit_quote(feed, ledger, pos, ts, trade.token_amount)
+    _keep_shadow(record_measures, ledger, trade, quote, mark, cfg=cfg, decimals=decimals)
+    ledger.add_trade(trade)
+    ledger.save_position(pos)
+    if pos.status == "closed" and trade.pnl_usd is not None:
+        ledger.realize_judge(pos.mint, realized_flags(trade.pnl_usd, trade.reason))
+        return 1
+    return 0
+
+
+def _keep_mark(
+    record: bool,
+    ledger: Ledger,
+    pos: Position,
+    mark: Mark | None,
+    *,
+    ts: str,
+    now_ms: int,
+) -> None:
+    if record:
+        remember_mark(ledger, pos, mark, ts, now_ms)
+
+
+def _keep_shadow(
+    record: bool,
+    ledger: Ledger,
+    trade: Trade,
+    quote: SellQuote | None,
+    mark: Mark,
+    *,
+    cfg: FunnelConfig,
+    decimals: int | None,
+) -> None:
+    if record:
+        remember_shadow(ledger, trade, quote, mark, flat_bps=cfg.slippage_bps, decimals=decimals)
 
 
 async def _evaluate(
@@ -437,19 +503,23 @@ async def _fill_forward(
             ledger.fill_forward(row_id, mark.price_usd, ts)
 
 
-async def _log_exit_quote(feed: FunnelFeed, ledger: Ledger, pos: Position, ts: str) -> None:
+async def _log_exit_quote(
+    feed: FunnelFeed, ledger: Ledger, pos: Position, ts: str, tokens: Decimal
+) -> tuple[SellQuote | None, int | None]:
+    """The exit quote that was already fetched. One call, same place as before."""
     quote_fn = getattr(feed, "sell_quote", None)
     load = getattr(feed, "load", None)
     if not callable(quote_fn) or not callable(load):
-        return
+        return None, None
     facts = await load(pos.mint)
     if not isinstance(facts, TokenFacts):
-        return
-    quote = await quote_fn(facts)
+        return None, None
+    quote = await quote_fn(facts, **quote_kwargs(quote_fn, exit_atoms(tokens, facts.decimals)))
     if not isinstance(quote, SellQuote):
-        return
+        return None, facts.decimals
     slip = "" if quote.implied_slip_bps is None else str(quote.implied_slip_bps)
     ledger.add_note(ts, f"quote_slip_exit {pos.mint} status={quote.status} bps={slip}")
+    return quote, facts.decimals
 
 
 def _age_seconds(facts: TokenFacts, now_ms: int) -> int | None:
@@ -541,7 +611,7 @@ def _open_ranked(
     now_ms: int,
 ) -> int:
     open_mints = {pos.mint for pos in positions}
-    current = [pos for pos in positions if pos.config_version == cfg.config_version]
+    current = [pos for pos in positions if counts_version(cfg, pos.config_version)]
     deployed = sum((pos.cost_usd_remaining for pos in current), start=Decimal(0))
     slots = cfg.max_open_positions - len(current)
     ranked = sorted(

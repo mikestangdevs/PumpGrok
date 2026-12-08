@@ -6,7 +6,7 @@ Paper is the only mode this fork runs. Live trading stays off until the bar belo
 
 All of these have to be true on `var/paper_funnel.sqlite`, read with `pumpgrok paper report`:
 
-- The paper session has run for at least 14 days. The clock starts at the first ledger row stamped with the current `config_version` in `src/pumpgrok/config/paper_funnel.toml`. Rows from an older version stay in the file and are not counted.
+- The paper session has run for at least 14 days. The clock starts at the first ledger row whose `config_version` is listed in `count_versions` in `src/pumpgrok/config/paper_funnel.toml`. `2026-12-06-paper-measure` continues `2026-12-05-paper`, so that paper history keeps counting. A version that is not listed stays in the file and is not counted.
 - At least 100 positions have closed.
 - Expectancy per closed position is positive after the configured fees and slippage, and it stays positive after the best trade is removed and after the best 3 trades are removed. A positive number that exists only because of those trades is not a pass. The report flags that case.
 - Realized max drawdown is under 15 percent of the configured paper equity (`paper_equity_usd` in `src/pumpgrok/config/paper_funnel.toml`, default 1000 USD, so the dollar cap is 150 USD).
@@ -15,7 +15,7 @@ The 15 percent figure matches the desk LiveGate floor in `src/pumpgrok/config/pr
 
 ## Config versions
 
-`config_version` in `src/pumpgrok/config/paper_funnel.toml` stamps every new ledger row. The 14-day clock, the closed-trade stats, and the lab table use only the current version. An older version stays in the file and does not count. Each new version restarts the clock.
+`config_version` in `src/pumpgrok/config/paper_funnel.toml` stamps every new ledger row. The 14-day clock and the closed-trade stats count every version in `count_versions`. The measurement tag `2026-12-06-paper-measure` lists `2026-12-05-paper` beside itself, so the 14-day clock and the 100-close tally carry over. A version that is not listed does not count. The lab table still uses only the current `config_version`.
 
 A logged gate or candidate rule is promoted into the config only when at least 30 evaluations were flagged and losers avoided exceed winners missed. A version may change at most 3 rules. The lab table prints `too_thin` below 30 and never edits the config.
 

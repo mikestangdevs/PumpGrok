@@ -11,6 +11,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from pumpgrok.funnel.models import Position, TokenFacts, Trade
+from pumpgrok.replay.clock import format_ts_utc
 
 __all__ = ["Ledger"]
 
@@ -266,16 +267,76 @@ CREATE TABLE IF NOT EXISTS holder_samples (
   epoch_ms INTEGER NOT NULL,
   config_version TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS position_marks (
+  id INTEGER PRIMARY KEY,
+  position_id TEXT NOT NULL,
+  mint TEXT NOT NULL,
+  poll_ts TEXT NOT NULL,
+  poll_ms INTEGER NOT NULL,
+  price_usd TEXT,
+  latency_ms INTEGER,
+  pair_created_at INTEGER,
+  price_change TEXT,
+  config_version TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS position_marks_position
+  ON position_marks(position_id, poll_ms);
+CREATE TABLE IF NOT EXISTS ws_gaps (
+  id INTEGER PRIMARY KEY,
+  disconnected_at TEXT NOT NULL,
+  disconnected_ms INTEGER NOT NULL,
+  reconnected_at TEXT NOT NULL,
+  reconnected_ms INTEGER NOT NULL,
+  duration_ms INTEGER NOT NULL,
+  reason TEXT NOT NULL,
+  config_version TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS missed_migrations (
+  id INTEGER PRIMARY KEY,
+  mint TEXT NOT NULL,
+  migrated_at TEXT NOT NULL,
+  migrated_ms INTEGER NOT NULL,
+  source TEXT NOT NULL,
+  gap_id INTEGER NOT NULL DEFAULT 0,
+  config_version TEXT NOT NULL DEFAULT '',
+  UNIQUE (mint, migrated_ms, source)
+);
+CREATE TABLE IF NOT EXISTS shadow_exits (
+  id INTEGER PRIMARY KEY,
+  position_id TEXT NOT NULL,
+  mint TEXT NOT NULL,
+  epoch_ms INTEGER NOT NULL,
+  reason TEXT NOT NULL,
+  flat_fill_price TEXT NOT NULL,
+  flat_slippage_bps INTEGER NOT NULL,
+  flat_proceeds_usd TEXT NOT NULL,
+  token_amount TEXT NOT NULL,
+  quote_status TEXT,
+  quote_out_amount TEXT,
+  quote_implied_price TEXT,
+  quote_impact_bps TEXT,
+  delta_price TEXT,
+  delta_proceeds_usd TEXT,
+  delta_bps TEXT,
+  config_version TEXT NOT NULL DEFAULT ''
+);
 """
 
 
 class Ledger:
     """Append-only trades and evaluations, with one row per open or closed position."""
 
-    def __init__(self, path: Path, *, config_version: str = "") -> None:
+    def __init__(
+        self,
+        path: Path,
+        *,
+        config_version: str = "",
+        count_versions: tuple[str, ...] = (),
+    ) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         self.path = path
         self.config_version = config_version
+        self.count_versions = count_versions
         self._db: sqlite3.Connection | None = sqlite3.connect(path)
         self._db.row_factory = sqlite3.Row
         self._db.executescript(_SCHEMA)
@@ -322,11 +383,14 @@ class Ledger:
         self._conn().execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
 
     @classmethod
-    def read(cls, path: Path, *, config_version: str = "") -> Ledger:
+    def read(
+        cls, path: Path, *, config_version: str = "", count_versions: tuple[str, ...] = ()
+    ) -> Ledger:
         """Open an existing blotter without writing. The schema must already exist."""
         ledger = cls.__new__(cls)
         ledger.path = path
         ledger.config_version = config_version
+        ledger.count_versions = count_versions
         uri = "file:" + quote(path.resolve().as_posix()) + "?mode=ro"
         connection = sqlite3.connect(uri, uri=True)
         connection.row_factory = sqlite3.Row
@@ -529,11 +593,15 @@ class Ledger:
         return min(stamps), max(stamps)
 
     def _same_version(self, stored: str) -> bool:
+        if self.count_versions:
+            return stored in self.count_versions
         if not self.config_version:
             return True
         return stored == self.config_version
 
     def _match_version(self, positions: list[Position]) -> list[Position]:
+        if self.count_versions:
+            return [pos for pos in positions if pos.config_version in self.count_versions]
         if not self.config_version:
             return positions
         return [pos for pos in positions if pos.config_version == self.config_version]
@@ -952,6 +1020,139 @@ class Ledger:
             return None
         return max(pcts)
 
+    def add_position_mark(
+        self,
+        *,
+        position_id: str,
+        mint: str,
+        ts: str,
+        poll_ms: int,
+        price: Decimal | None,
+        latency_ms: int | None,
+        pair_created_at: int | None,
+        price_change: str,
+    ) -> None:
+        self._conn().execute(
+            """
+            INSERT INTO position_marks (
+              position_id, mint, poll_ts, poll_ms, price_usd, latency_ms,
+              pair_created_at, price_change, config_version
+            ) VALUES (?,?,?,?,?,?,?,?,?)
+            """,
+            (
+                position_id,
+                mint,
+                ts,
+                poll_ms,
+                None if price is None else _text(price),
+                latency_ms,
+                pair_created_at,
+                price_change[:400] or None,
+                self.config_version,
+            ),
+        )
+        self._conn().commit()
+
+    def add_ws_gap(
+        self,
+        *,
+        disconnected_at: str,
+        disconnected_ms: int,
+        reconnected_at: str,
+        reconnected_ms: int,
+        duration_ms: int,
+        reason: str,
+    ) -> int:
+        cursor = self._conn().execute(
+            """
+            INSERT INTO ws_gaps (
+              disconnected_at, disconnected_ms, reconnected_at, reconnected_ms,
+              duration_ms, reason, config_version
+            ) VALUES (?,?,?,?,?,?,?)
+            """,
+            (
+                disconnected_at,
+                disconnected_ms,
+                reconnected_at,
+                reconnected_ms,
+                duration_ms,
+                reason[:80],
+                self.config_version,
+            ),
+        )
+        self._conn().commit()
+        return int(cursor.lastrowid or 0)
+
+    def add_missed_migration(
+        self, *, mint: str, migrated_ms: int, source: str, gap_id: int
+    ) -> bool:
+        cursor = self._conn().execute(
+            """
+            INSERT OR IGNORE INTO missed_migrations (
+              mint, migrated_at, migrated_ms, source, gap_id, config_version
+            ) VALUES (?,?,?,?,?,?)
+            """,
+            (
+                mint,
+                format_ts_utc(migrated_ms / 1000),
+                migrated_ms,
+                source[:160],
+                gap_id,
+                self.config_version,
+            ),
+        )
+        self._conn().commit()
+        return cursor.rowcount == 1
+
+    def add_shadow_exit(
+        self,
+        *,
+        position_id: str,
+        mint: str,
+        epoch_ms: int,
+        reason: str,
+        flat_fill_price: Decimal,
+        flat_slippage_bps: int,
+        flat_proceeds_usd: Decimal,
+        token_amount: Decimal,
+        quote_status: str | None,
+        quote_out_amount: str | None,
+        quote_implied_price: Decimal | None,
+        quote_impact_bps: Decimal | None,
+        delta_price: Decimal | None,
+        delta_proceeds_usd: Decimal | None,
+        delta_bps: Decimal | None,
+    ) -> None:
+        self._conn().execute(
+            """
+            INSERT INTO shadow_exits (
+              position_id, mint, epoch_ms, reason, flat_fill_price, flat_slippage_bps,
+              flat_proceeds_usd, token_amount, quote_status, quote_out_amount,
+              quote_implied_price, quote_impact_bps, delta_price, delta_proceeds_usd,
+              delta_bps, config_version
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            """,
+            (
+                position_id,
+                mint,
+                epoch_ms,
+                reason[:80],
+                _text(flat_fill_price),
+                flat_slippage_bps,
+                _text(flat_proceeds_usd),
+                _text(token_amount),
+                quote_status,
+                quote_out_amount,
+                _null_text(quote_implied_price),
+                _null_text(quote_impact_bps),
+                _null_text(delta_price),
+                _null_text(delta_proceeds_usd),
+                _null_text(delta_bps),
+                self.config_version,
+            ),
+        )
+        self._conn().commit()
+
     def _conn(self) -> sqlite3.Connection:
         if self._db is None:
             raise RuntimeError("ledger is closed")
@@ -968,6 +1169,12 @@ def _optional_dec(row: sqlite3.Row, name: str) -> Decimal:
 
 def _text(value: Decimal) -> str:
     return format(value, "f")
+
+
+def _null_text(value: Decimal | None) -> str | None:
+    if value is None:
+        return None
+    return _text(value)
 
 
 def _signal_mark(row: sqlite3.Row, price: Decimal, ts: str, now_ms: int) -> tuple[object, ...]:

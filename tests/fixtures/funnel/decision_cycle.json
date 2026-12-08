@@ -1,0 +1,16 @@
+{
+  "mint": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAApump",
+  "symbol": "FIX",
+  "entry_mid": "0.001",
+  "exit_mid": "0.0007",
+  "liquidity_usd": "20000",
+  "quote_out_amount": "5000000",
+  "quote_in_amount": "1000000",
+  "quote_impact": "0.012",
+  "decimals": 6,
+  "pair_created_at": 1700000000000,
+  "price_change_m5": "-35",
+  "price_change_h1": "-40",
+  "latency_ms": 180,
+  "price_native": "0.000005"
+}

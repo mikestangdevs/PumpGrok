@@ -266,10 +266,10 @@ def test_report_does_not_pool_an_older_config_version(tmp_path: Path) -> None:
     )
     current.close()
     text = render_report(replace(cfg, ledger_path=path))
-    assert "config version: 2026-12-05-paper" in text
+    assert "config version: 2026-12-06-paper-measure" in text
     assert "stale_gate" not in text
     assert "quote_reserve" in text
-    assert "promotion clock starts at the first row of this config version" in text
-    assert "paper days on this version: 0" in text
+    assert "promotion clock starts at the first row of a counted config version" in text
+    assert "paper days on counted versions: 0" in text
     assert "2026-12-05T18:00:00Z" in text
     assert "2026-12-01" not in text

@@ -36,6 +36,7 @@ class HttpResult:
     status: int
     body: object | None
     retry_after: float | None = None
+    elapsed_ms: int | None = None
 
 
 class MintQueues:
@@ -119,6 +120,7 @@ class PublicJson:
         remaining = ""
         retry = ""
         body: object | None = None
+        started = self._clock.monotonic()
         try:
             response = await self._client.get(url)
             status = response.status_code
@@ -131,15 +133,18 @@ class PublicJson:
             log.info("public get failed host=%s error=%s", host, type(exc).__name__)
             body = None
             retry = ""
-        finally:
-            self._on_status(host, status, limit, remaining, retry)
-        return HttpResult(status, body if status == 200 else None, _retry_seconds(retry))
+        elapsed_ms = _elapsed_ms(self._clock.monotonic() - started)
+        self._on_status(host, status, limit, remaining, retry)
+        return HttpResult(
+            status, body if status == 200 else None, _retry_seconds(retry), elapsed_ms
+        )
 
     async def post(self, url: str, payload: object) -> HttpResult:
         host = urlsplit(url).hostname or ""
         await self._pace(host)
         status = 0
         body: object | None = None
+        started = self._clock.monotonic()
         try:
             response = await self._client.post(url, json=payload)
             status = response.status_code
@@ -148,9 +153,9 @@ class PublicJson:
         except (httpx.HTTPError, json.JSONDecodeError, ValueError) as exc:
             log.info("public post failed host=%s error=%s", host, type(exc).__name__)
             body = None
-        finally:
-            self._on_status(host, status, "", "", "")
-        return HttpResult(status, body if status == 200 else None)
+        elapsed_ms = _elapsed_ms(self._clock.monotonic() - started)
+        self._on_status(host, status, "", "", "")
+        return HttpResult(status, body if status == 200 else None, None, elapsed_ms)
 
     async def _pace(self, host: str) -> None:
         gap = self._intervals.get(host, 0.0)
@@ -160,6 +165,12 @@ class PublicJson:
             if delay > 0:
                 await self._clock.sleep(delay)
         self._last[host] = self._clock.monotonic()
+
+
+def _elapsed_ms(seconds: float) -> int:
+    if seconds <= 0:
+        return 0
+    return int(seconds * 1000)
 
 
 def _retry_seconds(text: str) -> float | None:

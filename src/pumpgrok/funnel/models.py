@@ -87,6 +87,10 @@ class Mark:
     dex_status: int | None = None
     pair_present: bool | None = None
     holders: tuple[tuple[str, Decimal], ...] = ()
+    latency_ms: int | None = None
+    pair_created_at: int | None = None
+    price_change: str = ""
+    price_native: Decimal | None = None
 
 
 @dataclass
