@@ -92,7 +92,8 @@ CREATE TABLE IF NOT EXISTS positions (
   last_reason TEXT NOT NULL,
   stages_done INTEGER NOT NULL DEFAULT 1,
   entry_top_holder_pct TEXT NOT NULL DEFAULT '0',
-  entry_lp_locked_pct TEXT NOT NULL DEFAULT '0'
+  entry_lp_locked_pct TEXT NOT NULL DEFAULT '0',
+  config_version TEXT NOT NULL DEFAULT ''
 );
 CREATE UNIQUE INDEX IF NOT EXISTS positions_one_open_mint
   ON positions(mint) WHERE status = 'open';
@@ -110,7 +111,8 @@ CREATE TABLE IF NOT EXISTS trades (
   fee_usd TEXT NOT NULL,
   slippage_usd TEXT NOT NULL,
   pnl_usd TEXT NOT NULL,
-  reason TEXT NOT NULL
+  reason TEXT NOT NULL,
+  config_version TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS evaluations (
   id INTEGER PRIMARY KEY,
@@ -125,7 +127,9 @@ CREATE TABLE IF NOT EXISTS evaluations (
   volume_m5_usd TEXT NOT NULL,
   lp_locked_pct TEXT NOT NULL,
   top10_holder_pct TEXT NOT NULL,
-  sniper_bundle_pct TEXT NOT NULL
+  sniper_bundle_pct TEXT NOT NULL,
+  insider_network_pct TEXT NOT NULL DEFAULT '',
+  config_version TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS rate_limits (
   id INTEGER PRIMARY KEY,
@@ -134,12 +138,14 @@ CREATE TABLE IF NOT EXISTS rate_limits (
   status INTEGER NOT NULL,
   limit_header TEXT NOT NULL,
   remaining_header TEXT NOT NULL,
-  retry_after TEXT NOT NULL
+  retry_after TEXT NOT NULL,
+  config_version TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS notes (
   id INTEGER PRIMARY KEY,
   ts TEXT NOT NULL,
-  note TEXT NOT NULL
+  note TEXT NOT NULL,
+  config_version TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS signal_calls (
   id INTEGER PRIMARY KEY,
@@ -156,7 +162,8 @@ CREATE TABLE IF NOT EXISTS signal_calls (
   min_price TEXT NOT NULL,
   return_from_call TEXT NOT NULL,
   peak_return TEXT NOT NULL,
-  trough_return TEXT NOT NULL
+  trough_return TEXT NOT NULL,
+  config_version TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS smart_wallet_hits (
   id INTEGER PRIMARY KEY,
@@ -173,7 +180,8 @@ CREATE TABLE IF NOT EXISTS smart_wallet_hits (
   min_price TEXT NOT NULL,
   return_from_call TEXT NOT NULL,
   peak_return TEXT NOT NULL,
-  trough_return TEXT NOT NULL
+  trough_return TEXT NOT NULL,
+  config_version TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS creator_seen (
   id INTEGER PRIMARY KEY,
@@ -190,7 +198,8 @@ CREATE TABLE IF NOT EXISTS creator_seen (
   min_price TEXT NOT NULL,
   return_from_call TEXT NOT NULL,
   peak_return TEXT NOT NULL,
-  trough_return TEXT NOT NULL
+  trough_return TEXT NOT NULL,
+  config_version TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS judge_notes (
   id INTEGER PRIMARY KEY,
@@ -204,7 +213,58 @@ CREATE TABLE IF NOT EXISTS judge_notes (
   realized_take TEXT NOT NULL,
   realized_exit_risk TEXT NOT NULL,
   realized_late TEXT NOT NULL,
-  realized_organic TEXT NOT NULL
+  realized_organic TEXT NOT NULL,
+  config_version TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS lab_observations (
+  id INTEGER PRIMARY KEY,
+  mint TEXT NOT NULL,
+  symbol TEXT NOT NULL,
+  ts TEXT NOT NULL,
+  epoch_ms INTEGER NOT NULL,
+  passed INTEGER NOT NULL,
+  reasons TEXT NOT NULL,
+  price_usd TEXT NOT NULL,
+  total_holders TEXT NOT NULL,
+  holders_growth TEXT NOT NULL,
+  largest_holder_pct TEXT NOT NULL,
+  insider_group_size TEXT NOT NULL,
+  insider_network_pct TEXT NOT NULL,
+  creator_token_count TEXT NOT NULL,
+  token_flags TEXT NOT NULL,
+  clone_name INTEGER NOT NULL,
+  btc_1h TEXT NOT NULL,
+  sol_1h TEXT NOT NULL,
+  graduations_per_hour TEXT NOT NULL,
+  eval_slot TEXT NOT NULL,
+  runup_pct TEXT NOT NULL,
+  normalized_name TEXT NOT NULL,
+  config_version TEXT NOT NULL DEFAULT '',
+  insider_state TEXT NOT NULL DEFAULT '',
+  graph_insiders TEXT NOT NULL DEFAULT '',
+  deepest_pool_usd TEXT NOT NULL DEFAULT '',
+  onchain_quote_sol TEXT NOT NULL DEFAULT '',
+  top10_with_pool TEXT NOT NULL DEFAULT '',
+  top10_without_pool TEXT NOT NULL DEFAULT '',
+  onchain_lp_burned TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS forward_marks (
+  id INTEGER PRIMARY KEY,
+  mint TEXT NOT NULL,
+  eval_ms INTEGER NOT NULL,
+  horizon_s INTEGER NOT NULL,
+  due_ms INTEGER NOT NULL,
+  price_usd TEXT NOT NULL,
+  ts TEXT NOT NULL,
+  config_version TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS holder_samples (
+  id INTEGER PRIMARY KEY,
+  mint TEXT NOT NULL,
+  address TEXT NOT NULL,
+  pct TEXT NOT NULL,
+  epoch_ms INTEGER NOT NULL,
+  config_version TEXT NOT NULL DEFAULT ''
 );
 """
 
@@ -212,9 +272,10 @@ CREATE TABLE IF NOT EXISTS judge_notes (
 class Ledger:
     """Append-only trades and evaluations, with one row per open or closed position."""
 
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, *, config_version: str = "") -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         self.path = path
+        self.config_version = config_version
         self._db: sqlite3.Connection | None = sqlite3.connect(path)
         self._db.row_factory = sqlite3.Row
         self._db.executescript(_SCHEMA)
@@ -235,12 +296,37 @@ class Ledger:
             self._conn().execute(
                 "ALTER TABLE positions ADD COLUMN entry_lp_locked_pct TEXT NOT NULL DEFAULT '0'"
             )
+        for table in (
+            "positions",
+            "trades",
+            "evaluations",
+            "rate_limits",
+            "notes",
+            "signal_calls",
+            "smart_wallet_hits",
+            "creator_seen",
+            "judge_notes",
+        ):
+            self._add_text(table, "config_version")
+        self._add_text("evaluations", "insider_network_pct")
+        cols = {str(row[1]) for row in self._conn().execute("PRAGMA table_info(positions)")}
+        if "empty_pair_streak" not in cols:
+            self._conn().execute(
+                "ALTER TABLE positions ADD COLUMN empty_pair_streak INTEGER NOT NULL DEFAULT 0"
+            )
+
+    def _add_text(self, table: str, column: str) -> None:
+        cols = {str(row[1]) for row in self._conn().execute(f"PRAGMA table_info({table})")}
+        if column in cols:
+            return
+        self._conn().execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
 
     @classmethod
-    def read(cls, path: Path) -> Ledger:
+    def read(cls, path: Path, *, config_version: str = "") -> Ledger:
         """Open an existing blotter without writing. The schema must already exist."""
         ledger = cls.__new__(cls)
         ledger.path = path
+        ledger.config_version = config_version
         uri = "file:" + quote(path.resolve().as_posix()) + "?mode=ro"
         connection = sqlite3.connect(uri, uri=True)
         connection.row_factory = sqlite3.Row
@@ -265,8 +351,9 @@ class Ledger:
               tokens_original, tokens_remaining, cost_usd_original, cost_usd_remaining,
               entry_price, entry_liquidity_usd, last_price, peak_price, creator,
               creator_pct_entry, creator_pct_now, creator_checked_ms, realized_pnl_usd,
-              last_reason, stages_done, entry_top_holder_pct, entry_lp_locked_pct
-            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+              last_reason, stages_done, entry_top_holder_pct,               entry_lp_locked_pct,
+              config_version, empty_pair_streak
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             ON CONFLICT(position_id) DO UPDATE SET
               status=excluded.status, closed_ts=excluded.closed_ts,
               tokens_original=excluded.tokens_original,
@@ -278,7 +365,8 @@ class Ledger:
               creator_pct_now=excluded.creator_pct_now,
               creator_checked_ms=excluded.creator_checked_ms,
               realized_pnl_usd=excluded.realized_pnl_usd, last_reason=excluded.last_reason,
-              stages_done=excluded.stages_done
+              stages_done=excluded.stages_done,
+              empty_pair_streak=excluded.empty_pair_streak
             """,
             _position_row(pos),
         )
@@ -290,8 +378,8 @@ class Ledger:
             """
             INSERT INTO trades (
               position_id, mint, symbol, side, ts, epoch_ms, size_usd, fill_price,
-              token_amount, fee_usd, slippage_usd, pnl_usd, reason
-            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+              token_amount, fee_usd, slippage_usd, pnl_usd, reason, config_version
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             """,
             (
                 trade.position_id,
@@ -307,6 +395,7 @@ class Ledger:
                 _text(trade.slippage_usd),
                 pnl,
                 trade.reason,
+                self.config_version,
             ),
         )
         self._conn().commit()
@@ -325,8 +414,9 @@ class Ledger:
             """
             INSERT INTO evaluations (
               ts, epoch_ms, mint, symbol, passed, reasons, signal_weight, price_usd,
-              volume_m5_usd, lp_locked_pct, top10_holder_pct, sniper_bundle_pct
-            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+              volume_m5_usd, lp_locked_pct, top10_holder_pct, sniper_bundle_pct,
+              insider_network_pct, config_version
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             """,
             (
                 ts,
@@ -340,7 +430,9 @@ class Ledger:
                 _opt(facts.volume_m5_usd),
                 _opt(facts.lp_locked_pct),
                 _opt(facts.top10_holder_pct),
-                _opt(facts.sniper_bundle_pct),
+                _opt(facts.insider_network_pct),
+                _opt(facts.insider_network_pct),
+                self.config_version,
             ),
         )
         self._conn().commit()
@@ -357,17 +449,27 @@ class Ledger:
     ) -> None:
         self._conn().execute(
             """
-            INSERT INTO rate_limits (ts, host, status, limit_header, remaining_header, retry_after)
-            VALUES (?,?,?,?,?,?)
+            INSERT INTO rate_limits (
+              ts, host, status, limit_header, remaining_header, retry_after, config_version
+            )
+            VALUES (?,?,?,?,?,?,?)
             """,
-            (ts, host, status, limit_header[:40], remaining[:40], retry_after[:40]),
+            (
+                ts,
+                host,
+                status,
+                limit_header[:40],
+                remaining[:40],
+                retry_after[:40],
+                self.config_version,
+            ),
         )
         self._conn().commit()
 
     def add_note(self, ts: str, note: str) -> None:
         self._conn().execute(
-            "INSERT INTO notes (ts, note) VALUES (?, ?)",
-            (ts, note[:200]),
+            "INSERT INTO notes (ts, note, config_version) VALUES (?, ?, ?)",
+            (ts, note[:200], self.config_version),
         )
         self._conn().commit()
 
@@ -381,39 +483,69 @@ class Ledger:
         rows = self._conn().execute(
             "SELECT * FROM positions WHERE status = 'closed' ORDER BY closed_ts, opened_ms"
         )
-        return [_position(row) for row in rows]
+        return self._match_version([_position(row) for row in rows])
 
     def last_eval_ms(self, mint: str) -> int | None:
-        row = (
-            self._conn()
-            .execute(
-                "SELECT MAX(epoch_ms) AS ms FROM evaluations WHERE mint = ?",
-                (mint,),
-            )
-            .fetchone()
+        rows = self._conn().execute(
+            "SELECT epoch_ms, config_version FROM evaluations WHERE mint = ?",
+            (mint,),
         )
-        if row is None or row["ms"] is None:
+        found = [
+            int(row["epoch_ms"]) for row in rows if self._same_version(str(row["config_version"]))
+        ]
+        if not found:
             return None
-        return int(row["ms"])
+        return max(found)
 
     def realized_on(self, day: str) -> Decimal:
         """Sum sell pnl whose timestamp starts with the UTC day."""
         rows = self._conn().execute(
             """
-            SELECT pnl_usd FROM trades
+            SELECT pnl_usd, config_version FROM trades
             WHERE side = 'sell' AND ts LIKE ? AND pnl_usd != ''
             """,
             (f"{day}%",),
         )
         total = Decimal(0)
         for row in rows:
-            total += Decimal(str(row["pnl_usd"]))
+            if self._same_version(str(row["config_version"])):
+                total += Decimal(str(row["pnl_usd"]))
         return total
 
+    def version_bounds(self) -> tuple[int | None, int | None]:
+        """First and last epoch ms stamped with this config version."""
+        stamps: list[int] = []
+        queries = (
+            "SELECT epoch_ms AS ms, config_version FROM evaluations",
+            "SELECT opened_ms AS ms, config_version FROM positions",
+            "SELECT epoch_ms AS ms, config_version FROM trades",
+        )
+        for sql in queries:
+            for row in self._conn().execute(sql):
+                if self._same_version(str(row["config_version"])):
+                    stamps.append(int(row["ms"]))
+        if not stamps:
+            return None, None
+        return min(stamps), max(stamps)
+
+    def _same_version(self, stored: str) -> bool:
+        if not self.config_version:
+            return True
+        return stored == self.config_version
+
+    def _match_version(self, positions: list[Position]) -> list[Position]:
+        if not self.config_version:
+            return positions
+        return [pos for pos in positions if pos.config_version == self.config_version]
+
     def rejection_counts(self) -> list[tuple[str, int]]:
-        rows = self._conn().execute("SELECT reasons FROM evaluations WHERE passed = 0")
+        rows = self._conn().execute(
+            "SELECT reasons, config_version FROM evaluations WHERE passed = 0"
+        )
         counts: dict[str, int] = {}
         for row in rows:
+            if not self._same_version(str(row["config_version"])):
+                continue
             for part in str(row["reasons"]).split(";"):
                 if part and part != "passed":
                     counts[part] = counts.get(part, 0) + 1
@@ -448,8 +580,8 @@ class Ledger:
             INSERT INTO signal_calls (
               caller, mint, called_ts, called_ms, configured_weight, price_at_call,
               last_price, last_price_ts, last_mark_ms, max_price, min_price,
-              return_from_call, peak_return, trough_return
-            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+              return_from_call, peak_return, trough_return, config_version
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             """,
             (
                 caller,
@@ -466,6 +598,7 @@ class Ledger:
                 "",
                 "",
                 "",
+                self.config_version,
             ),
         )
         self._conn().commit()
@@ -478,10 +611,26 @@ class Ledger:
             INSERT INTO smart_wallet_hits (
               wallet, mint, called_ts, called_ms, selling, price_at_call, last_price,
               last_price_ts, last_mark_ms, max_price, min_price, return_from_call,
-              peak_return, trough_return
-            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+              peak_return, trough_return, config_version
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             """,
-            (wallet, mint, ts, epoch_ms, 1 if selling else 0, "", "", "", 0, "", "", "", "", ""),
+            (
+                wallet,
+                mint,
+                ts,
+                epoch_ms,
+                1 if selling else 0,
+                "",
+                "",
+                "",
+                0,
+                "",
+                "",
+                "",
+                "",
+                "",
+                self.config_version,
+            ),
         )
         self._conn().commit()
 
@@ -503,10 +652,26 @@ class Ledger:
             INSERT INTO creator_seen (
               creator, mint, called_ts, called_ms, rugged, price_at_call, last_price,
               last_price_ts, last_mark_ms, max_price, min_price, return_from_call,
-              peak_return, trough_return
-            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+              peak_return, trough_return, config_version
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             """,
-            (creator, mint, ts, epoch_ms, 1 if rugged else 0, "", "", "", 0, "", "", "", "", ""),
+            (
+                creator,
+                mint,
+                ts,
+                epoch_ms,
+                1 if rugged else 0,
+                "",
+                "",
+                "",
+                0,
+                "",
+                "",
+                "",
+                "",
+                "",
+                self.config_version,
+            ),
         )
         self._conn().commit()
 
@@ -525,8 +690,9 @@ class Ledger:
             """
             INSERT INTO judge_notes (
               mint, called_ts, called_ms, organic, late, exit_risk, take,
-              realized_take, realized_exit_risk, realized_late, realized_organic
-            ) VALUES (?,?,?,?,?,?,?,?,?,?,?)
+              realized_take, realized_exit_risk, realized_late, realized_organic,
+              config_version
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
             """,
             (
                 mint,
@@ -540,6 +706,7 @@ class Ledger:
                 "",
                 "",
                 "",
+                self.config_version,
             ),
         )
         self._conn().commit()
@@ -608,6 +775,182 @@ class Ledger:
                 (str(row["configured_weight"]), str(row["return_from_call"]))
             )
         return [_caller_stat(caller, items) for caller, items in sorted(buckets.items())]
+
+    def add_lab(
+        self,
+        *,
+        mint: str,
+        symbol: str,
+        ts: str,
+        epoch_ms: int,
+        passed: bool,
+        reasons: tuple[str, ...],
+        price: Decimal | None,
+        total_holders: int | None,
+        holders_growth: Decimal | None,
+        largest_holder_pct: Decimal | None,
+        insider_group_size: int | None,
+        insider_network_pct: Decimal | None,
+        creator_token_count: int | None,
+        token_flags: str,
+        clone_name: bool,
+        btc_1h: Decimal | None,
+        sol_1h: Decimal | None,
+        graduations: int | None,
+        eval_slot: int | None,
+        runup_pct: Decimal | None,
+        normalized_name: str,
+        insider_state: str = "",
+        graph_insiders: int | None = None,
+        deepest_pool_usd: Decimal | None = None,
+        onchain_quote_sol: Decimal | None = None,
+        top10_with_pool: Decimal | None = None,
+        top10_without_pool: Decimal | None = None,
+        onchain_lp_burned: bool | None = None,
+    ) -> None:
+        self._conn().execute(
+            """
+            INSERT INTO lab_observations (
+              mint, symbol, ts, epoch_ms, passed, reasons, price_usd, total_holders,
+              holders_growth, largest_holder_pct, insider_group_size, insider_network_pct,
+              creator_token_count, token_flags, clone_name, btc_1h, sol_1h,
+              graduations_per_hour, eval_slot, runup_pct, normalized_name, config_version,
+              insider_state, graph_insiders, deepest_pool_usd, onchain_quote_sol,
+              top10_with_pool, top10_without_pool, onchain_lp_burned
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            """,
+            (
+                mint,
+                symbol,
+                ts,
+                epoch_ms,
+                1 if passed else 0,
+                ";".join(reasons),
+                _opt(price),
+                "" if total_holders is None else str(total_holders),
+                _opt(holders_growth),
+                _opt(largest_holder_pct),
+                "" if insider_group_size is None else str(insider_group_size),
+                _opt(insider_network_pct),
+                "" if creator_token_count is None else str(creator_token_count),
+                token_flags,
+                1 if clone_name else 0,
+                _opt(btc_1h),
+                _opt(sol_1h),
+                "" if graduations is None else str(graduations),
+                "" if eval_slot is None else str(eval_slot),
+                _opt(runup_pct),
+                normalized_name,
+                self.config_version,
+                insider_state,
+                "" if graph_insiders is None else str(graph_insiders),
+                _opt(deepest_pool_usd),
+                _opt(onchain_quote_sol),
+                _opt(top10_with_pool),
+                _opt(top10_without_pool),
+                "" if onchain_lp_burned is None else ("1" if onchain_lp_burned else "0"),
+            ),
+        )
+        self._conn().commit()
+
+    def schedule_forward(self, mint: str, eval_ms: int, horizons: tuple[int, ...]) -> None:
+        for horizon in horizons:
+            self._conn().execute(
+                """
+                INSERT INTO forward_marks (
+                  mint, eval_ms, horizon_s, due_ms, price_usd, ts, config_version
+                ) VALUES (?,?,?,?,?,?,?)
+                """,
+                (mint, eval_ms, horizon, eval_ms + horizon * 1000, "", "", self.config_version),
+            )
+        self._conn().commit()
+
+    def due_forward(self, now_ms: int, limit: int) -> list[tuple[int, str]]:
+        rows = self._conn().execute(
+            """
+            SELECT id, mint FROM forward_marks
+            WHERE due_ms <= ? AND price_usd = '' AND config_version = ?
+            ORDER BY due_ms LIMIT ?
+            """,
+            (now_ms, self.config_version, limit),
+        )
+        return [(int(row["id"]), str(row["mint"])) for row in rows]
+
+    def fill_forward(self, row_id: int, price: Decimal, ts: str) -> None:
+        self._conn().execute(
+            "UPDATE forward_marks SET price_usd = ?, ts = ? WHERE id = ?",
+            (_text(price), ts, row_id),
+        )
+        self._conn().commit()
+
+    def lab_rows(self) -> list[sqlite3.Row]:
+        rows = self._conn().execute(
+            "SELECT * FROM lab_observations WHERE config_version = ? ORDER BY epoch_ms",
+            (self.config_version,),
+        )
+        return list(rows)
+
+    def forward_rows(self) -> list[sqlite3.Row]:
+        rows = self._conn().execute(
+            "SELECT * FROM forward_marks WHERE config_version = ? ORDER BY eval_ms, horizon_s",
+            (self.config_version,),
+        )
+        return list(rows)
+
+    def prior_runners(self) -> list[tuple[str, Decimal]]:
+        rows = self._conn().execute(
+            """
+            SELECT normalized_name, runup_pct FROM lab_observations
+            WHERE config_version = ? AND runup_pct != ''
+            """,
+            (self.config_version,),
+        )
+        found: list[tuple[str, Decimal]] = []
+        for row in rows:
+            found.append((str(row["normalized_name"]), Decimal(str(row["runup_pct"]))))
+        return found
+
+    def previous_holders(self, mint: str) -> int | None:
+        row = (
+            self._conn()
+            .execute(
+                """
+            SELECT total_holders FROM lab_observations
+            WHERE mint = ? AND config_version = ? AND total_holders != ''
+            ORDER BY epoch_ms DESC LIMIT 1
+            """,
+                (mint, self.config_version),
+            )
+            .fetchone()
+        )
+        if row is None:
+            return None
+        return int(row["total_holders"])
+
+    def add_holder_sample(self, mint: str, address: str, pct: Decimal, epoch_ms: int) -> None:
+        self._conn().execute(
+            """
+            INSERT INTO holder_samples (mint, address, pct, epoch_ms, config_version)
+            VALUES (?,?,?,?,?)
+            """,
+            (mint, address, _text(pct), epoch_ms, self.config_version),
+        )
+        self._conn().commit()
+
+    def holder_drop(self, mint: str, address: str, now_ms: int, window_ms: int) -> Decimal | None:
+        """Largest drop versus a sample of this holder inside the window, in percentage points."""
+        rows = self._conn().execute(
+            """
+            SELECT pct FROM holder_samples
+            WHERE mint = ? AND address = ? AND epoch_ms >= ? AND epoch_ms < ?
+              AND config_version = ?
+            """,
+            (mint, address, now_ms - window_ms, now_ms, self.config_version),
+        )
+        pcts = [Decimal(str(row["pct"])) for row in rows]
+        if not pcts:
+            return None
+        return max(pcts)
 
     def _conn(self) -> sqlite3.Connection:
         if self._db is None:
@@ -700,6 +1043,8 @@ def _position_row(pos: Position) -> tuple[object, ...]:
         pos.stages_done,
         _text(pos.entry_top_holder_pct),
         _text(pos.entry_lp_locked_pct),
+        pos.config_version,
+        pos.empty_pair_streak,
     )
 
 
@@ -729,4 +1074,8 @@ def _position(row: sqlite3.Row) -> Position:
         stages_done=int(row["stages_done"]) if "stages_done" in set(row.keys()) else 1,
         entry_top_holder_pct=_optional_dec(row, "entry_top_holder_pct"),
         entry_lp_locked_pct=_optional_dec(row, "entry_lp_locked_pct"),
+        config_version=str(row["config_version"]) if "config_version" in set(row.keys()) else "",
+        empty_pair_streak=(
+            int(row["empty_pair_streak"]) if "empty_pair_streak" in set(row.keys()) else 0
+        ),
     )

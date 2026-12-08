@@ -7,7 +7,7 @@ from decimal import Decimal
 
 from pumpgrok.funnel.config import FunnelConfig
 from pumpgrok.funnel.exits import note_fresh_mark, plan_exit
-from pumpgrok.funnel.fills import buy_fill, sell_fill
+from pumpgrok.funnel.fills import buy_fill, scaled_slippage_bps, sell_fill
 from pumpgrok.funnel.gates import evaluate_gates
 from pumpgrok.funnel.models import ExitOrder, Judgement, Mark, Position, TokenFacts, Trade
 from pumpgrok.funnel.signals import SignalSource
@@ -41,7 +41,13 @@ def open_position(
     if price is None or liquidity is None or creator is None or creator_pct is None:
         raise RuntimeError("open requires a fully gated mint")
     portion = cfg.ticket_usd * cfg.entry_stages[0]
-    fill = buy_fill(portion, price, cfg.fee_bps_per_side, cfg.slippage_bps)
+    slip = scaled_slippage_bps(
+        cfg.slippage_bps,
+        liquidity,
+        below_usd=cfg.slippage_scales_below_usd,
+        cap_bps=cfg.max_scaled_slippage_bps,
+    )
+    fill = buy_fill(portion, price, cfg.fee_bps_per_side, slip)
     pos = Position(
         position_id=position_id,
         mint=facts.mint,
@@ -67,6 +73,7 @@ def open_position(
         stages_done=1,
         entry_top_holder_pct=facts.largest_holder_pct or Decimal(0),
         entry_lp_locked_pct=facts.lp_locked_pct or Decimal(0),
+        config_version=cfg.config_version,
     )
     trade = Trade(
         position_id=position_id,
@@ -165,6 +172,34 @@ def apply_exit(
         slippage_usd=fill.slippage_usd,
         pnl_usd=fill.pnl_usd,
         reason=order.reason,
+    )
+
+
+def book_at_zero(pos: Position, *, ts: str, epoch_ms: int) -> Trade:
+    """Close the remainder at a zero fill. The loss is the remaining cost."""
+    tokens = pos.tokens_remaining
+    loss = pos.cost_usd_remaining
+    pos.tokens_remaining = Decimal(0)
+    pos.cost_usd_remaining = Decimal(0)
+    pos.realized_pnl_usd -= loss
+    pos.last_price = Decimal(0)
+    pos.last_reason = "no_price"
+    pos.status = "closed"
+    pos.closed_ts = ts
+    return Trade(
+        position_id=pos.position_id,
+        mint=pos.mint,
+        symbol=pos.symbol,
+        side="sell",
+        ts=ts,
+        epoch_ms=epoch_ms,
+        size_usd=Decimal(0),
+        fill_price=Decimal(0),
+        token_amount=tokens,
+        fee_usd=Decimal(0),
+        slippage_usd=Decimal(0),
+        pnl_usd=-loss,
+        reason="no_price",
     )
 
 

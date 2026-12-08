@@ -6,15 +6,25 @@ from decimal import Decimal
 
 from pumpgrok.funnel.models import Mark, TokenFacts
 from pumpgrok.funnel.numbers import clean_symbol, parse_decimal
+from pumpgrok.funnel.sellability import read_token_flags
 
 __all__ = ["build_facts", "mark_from"]
 
 _NULL_AUTHORITIES = frozenset({"", "11111111111111111111111111111111"})
 _POOL_TYPES = frozenset({"AMM", "LOCKER"})
 _CURVE = "pump_fun"
+_WSOL = "So11111111111111111111111111111111111111112"
 
 
-def build_facts(mint: str, rug: object, dex: object) -> TokenFacts:
+def build_facts(
+    mint: str,
+    rug: object,
+    dex: object,
+    *,
+    dust_usd: Decimal = Decimal(500),
+    dust_share: Decimal = Decimal("0.05"),
+    cover_share: Decimal = Decimal("0.95"),
+) -> TokenFacts:
     """Merge one Rugcheck report and one DexScreener payload."""
     rug_row = _dict(rug)
     markets = _list(_get(rug_row, "markets"))
@@ -22,24 +32,26 @@ def build_facts(mint: str, rug: object, dex: object) -> TokenFacts:
     known = _dict(_get(rug_row, "knownAccounts"))
     price, liquidity, vol_m5, vol_h1 = _dex_metrics(dex, mint)
     buys, sells, buys_h1, sells_h1, runup, created_ms = _dex_flow(dex, mint)
+    pools = _pools(markets)
+    pool_liq, quote_sol = _deepest_quote(pools)
+    if pool_liq is not None:
+        liquidity = pool_liq
     if liquidity is None:
         liquidity = parse_decimal(_get(rug_row, "totalMarketLiquidity"))
     if price is None:
         price = _positive(parse_decimal(_get(rug_row, "price")))
     creator = _text(_get(rug_row, "creator"))
+    lp_locked_pct, lp_issue = _lock_reading(pools, dust_usd, dust_share, cover_share)
+    insider_pct, insider_state = _insider_reading(rug_row)
     return TokenFacts(
         mint=mint,
         symbol=_symbol(rug_row, dex, mint),
         mint_revoked=_revoked(rug_row, "mintAuthority"),
         freeze_revoked=_revoked(rug_row, "freezeAuthority"),
-        lp_locked_pct=_lp_pct(markets),
+        lp_locked_pct=lp_locked_pct,
         lp_kind=_lp_kind(markets),
         top10_holder_pct=_top10(holders, known, _pool_ids(markets)),
-        sniper_bundle_pct=_sniper(
-            holders,
-            _list(_get(rug_row, "risks")),
-            _get(rug_row, "graphInsidersDetected"),
-        ),
+        insider_network_pct=insider_pct,
         volume_m5_usd=vol_m5,
         volume_h1_usd=vol_h1,
         liquidity_usd=liquidity,
@@ -56,10 +68,30 @@ def build_facts(mint: str, rug: object, dex: object) -> TokenFacts:
         pair_created_ms=created_ms,
         honeypot_flagged=_honeypot_flag(_list(_get(rug_row, "risks"))),
         largest_holder_pct=_largest_holder(holders, known, _pool_ids(markets)),
+        quote_reserve_sol=quote_sol,
+        decimals=_decimals(rug_row),
+        total_holders=_count_value(_get(rug_row, "totalHolders")),
+        insider_group_size=_group_size(rug_row.get("insiderNetworks") if rug_row else None),
+        creator_token_count=_creator_count(rug_row.get("creatorTokens") if rug_row else None),
+        token_flags=_flag_text(rug_row),
+        h24_pct=_h24(dex, mint),
+        lp_issue=lp_issue,
+        insider_state=insider_state,
+        graph_insiders=_graph_count(rug_row),
+        deepest_pool_usd=_deepest_quote(pools)[0],
+        top10_with_pool_pct=_top10_all(holders),
     )
 
 
-def mark_from(dex: object, rug: object, mint: str) -> Mark:
+def mark_from(
+    dex: object,
+    rug: object,
+    mint: str,
+    *,
+    dust_usd: Decimal = Decimal(500),
+    dust_share: Decimal = Decimal("0.05"),
+    cover_share: Decimal = Decimal("0.95"),
+) -> Mark:
     """A position refresh. Rugcheck may be omitted between creator polls."""
     rug_row = _dict(rug)
     price, liquidity, _vol_m5, _vol_h1 = _dex_metrics(dex, mint)
@@ -85,7 +117,8 @@ def mark_from(dex: object, rug: object, mint: str) -> Mark:
         buys_m5=buys,
         sells_m5=sells,
         top_holder_pct=_largest_holder(holders, known, _pool_ids(markets)),
-        lp_locked_pct=_lp_pct(markets),
+        lp_locked_pct=_material_lock(_pools(markets), dust_usd, dust_share, cover_share),
+        holders=_holder_pairs(holders, known, _pool_ids(markets)),
     )
 
 
@@ -176,21 +209,240 @@ def _lp_kind(markets: list[object] | None) -> str:
     return "missing"
 
 
-def _lp_pct(markets: list[object] | None) -> Decimal | None:
-    if _lp_kind(markets) != "amm" or markets is None:
+def _decimals(rug_row: dict[str, object] | None) -> int | None:
+    token = _dict(_get(rug_row, "token"))
+    value = _get(token, "decimals")
+    if isinstance(value, bool) or not isinstance(value, int):
         return None
-    pcts: list[Decimal] = []
-    for row in markets:
+    return value
+
+
+def _count_value(value: object) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value
+
+
+def _group_size(raw: object) -> int | None:
+    if raw is None or not isinstance(raw, list):
+        return None
+    sizes = [
+        item.get("size")
+        for item in raw
+        if isinstance(item, dict) and isinstance(item.get("size"), int)
+    ]
+    if not sizes:
+        return 0
+    return max(size for size in sizes if isinstance(size, int))
+
+
+def _creator_count(raw: object) -> int | None:
+    if isinstance(raw, bool):
+        return None
+    if isinstance(raw, int):
+        return raw
+    if isinstance(raw, list):
+        return len(raw)
+    return None
+
+
+def _flag_text(rug_row: dict[str, object] | None) -> str:
+    if rug_row is None:
+        return ""
+    flags = read_token_flags(rug_row.get("token_extensions"), rug_row.get("transferFee"))
+    return flags.raw
+
+
+def _h24(payload: object, mint: str) -> Decimal | None:
+    best = _deepest(payload, mint)
+    if best is None:
+        return None
+    change = _dict(best.get("priceChange"))
+    if change is None:
+        return None
+    return parse_decimal(change.get("h24"))
+
+
+def _holder_pairs(
+    holders: list[object] | None,
+    known: dict[str, object] | None,
+    pool_ids: set[str],
+) -> tuple[tuple[str, Decimal], ...]:
+    if holders is None:
+        return ()
+    excluded = set(pool_ids)
+    excluded.update(_labeled_pools(known))
+    found: list[tuple[str, Decimal]] = []
+    for row in holders:
+        holder = _dict(row)
+        if holder is None:
+            continue
+        addr = _text(holder.get("address")) or ""
+        owner = _text(holder.get("owner")) or ""
+        if not addr or addr in excluded or owner in excluded:
+            continue
+        pct = parse_decimal(holder.get("pct"))
+        if pct is None:
+            continue
+        found.append((addr, pct))
+    found.sort(key=lambda item: item[1], reverse=True)
+    return tuple(found[:10])
+
+
+def _pools(
+    markets: list[object] | None,
+) -> list[tuple[Decimal, Decimal | None, Decimal | None, str]]:
+    """Non-curve pools as (two-sided usd, lock pct, quote amount, quote mint)."""
+    found: list[tuple[Decimal, Decimal | None, Decimal | None, str]] = []
+    for row in markets or []:
         market = _dict(row)
         if _text(_get(market, "marketType")) in {None, _CURVE}:
             continue
-        pct = parse_decimal(_get(_dict(_get(market, "lp")), "lpLockedPct"))
+        lp = _dict(_get(market, "lp"))
+        if lp is None:
+            continue
+        base = parse_decimal(lp.get("baseUSD"))
+        quote_usd = parse_decimal(lp.get("quoteUSD"))
+        if base is None or quote_usd is None:
+            continue
+        found.append(
+            (
+                base + quote_usd,
+                parse_decimal(lp.get("lpLockedPct")),
+                parse_decimal(lp.get("quote")),
+                _text(lp.get("quoteMint")) or "",
+            )
+        )
+    return found
+
+
+def _lock_reading(
+    pools: list[tuple[Decimal, Decimal | None, Decimal | None, str]],
+    dust_usd: Decimal,
+    dust_share: Decimal,
+    cover_share: Decimal,
+) -> tuple[Decimal | None, str]:
+    """Lock percent and a label: empty string, dust, or blind."""
+    if not pools:
+        return None, "blind"
+    usable = [pool for pool in pools if pool[0] > 0]
+    if not usable:
+        return None, "blind"
+    total = sum((pool[0] for pool in usable), start=Decimal(0))
+    kept = [pool for pool in usable if pool[0] >= dust_usd and pool[0] / total >= dust_share]
+    if not kept:
+        return None, "dust"
+    kept.sort(key=lambda pool: pool[0], reverse=True)
+    target = sum((pool[0] for pool in kept), start=Decimal(0)) * cover_share
+    covered = Decimal(0)
+    chosen: list[tuple[Decimal, Decimal | None, Decimal | None, str]] = []
+    for pool in kept:
+        chosen.append(pool)
+        covered += pool[0]
+        if covered >= target:
+            break
+    locks = [pool[1] for pool in chosen]
+    if any(lock is None for lock in locks):
+        return None, "blind"
+    return min(lock for lock in locks if lock is not None), ""
+
+
+def _material_lock(
+    pools: list[tuple[Decimal, Decimal | None, Decimal | None, str]],
+    dust_usd: Decimal,
+    dust_share: Decimal,
+    cover_share: Decimal,
+) -> Decimal | None:
+    """Min lock on the pools that cover the real liquidity. Dust is ignored."""
+    locked, _issue = _lock_reading(pools, dust_usd, dust_share, cover_share)
+    return locked
+
+
+def _deepest_quote(
+    pools: list[tuple[Decimal, Decimal | None, Decimal | None, str]],
+) -> tuple[Decimal | None, Decimal | None]:
+    """Two-sided USD and WSOL quote of the deepest pool."""
+    if not pools:
+        return None, None
+    deepest = max(pools, key=lambda pool: pool[0])
+    quote = deepest[2] if deepest[3] == _WSOL else None
+    return deepest[0], quote
+
+
+def _insider_reading(rug_row: dict[str, object] | None) -> tuple[Decimal | None, str]:
+    """Percent and raw state. A complete report with null or no list is zero, not blind.
+
+    currentHolding is raw token units, the same scale as token.supply.
+    Rugcheck sends null when it found no network. It does not send an empty list.
+    """
+    if rug_row is None:
+        return None, "absent"
+    supply, complete, state, raw = _insider_parts(rug_row)
+    if state != "list":
+        return (Decimal(0) if complete else None), state
+    total = _network_total(raw)
+    if total is None or supply is None or supply <= 0:
+        return None, "malformed" if total is None else state
+    return total / supply * Decimal(100), "list"
+
+
+def _insider_parts(
+    rug_row: dict[str, object],
+) -> tuple[Decimal | None, bool, str, list[object] | None]:
+    supply = parse_decimal(_get(_dict(rug_row.get("token")), "supply"))
+    holders = rug_row.get("topHolders")
+    complete = supply is not None and supply > 0 and isinstance(holders, list) and bool(holders)
+    raw = rug_row.get("insiderNetworks") if "insiderNetworks" in rug_row else "missing"
+    if raw == "missing":
+        return supply, complete, "absent", None
+    if raw is None:
+        return supply, complete, "null", None
+    if not isinstance(raw, list):
+        return supply, complete, "malformed", None
+    return supply, complete, "list", raw
+
+
+def _network_total(raw: list[object] | None) -> Decimal | None:
+    if not raw:
+        return Decimal(0)
+    total = Decimal(0)
+    for item in raw:
+        row = _dict(item)
+        if row is None or "currentHolding" not in row:
+            return None
+        held = parse_decimal(row.get("currentHolding"))
+        if held is None:
+            return None
+        total += held
+    return total
+
+
+def _graph_count(rug_row: dict[str, object] | None) -> int | None:
+    if rug_row is None:
+        return None
+    value = rug_row.get("graphInsidersDetected")
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value
+
+
+def _top10_all(holders: list[object] | None) -> Decimal | None:
+    """Top 10 including the pool vault. The gate uses the vault-excluded figure."""
+    if holders is None:
+        return None
+    pcts: list[Decimal] = []
+    for row in holders:
+        holder = _dict(row)
+        if holder is None:
+            return None
+        pct = parse_decimal(holder.get("pct"))
         if pct is None:
             return None
         pcts.append(pct)
     if not pcts:
-        return None
-    return min(pcts)
+        return Decimal(0)
+    pcts.sort(reverse=True)
+    return sum(pcts[:10], start=Decimal(0))
 
 
 def _largest_holder(
@@ -245,37 +497,6 @@ def _top10(
         return None if holders else Decimal(0)
     pcts.sort(reverse=True)
     return sum(pcts[:10], start=Decimal(0))
-
-
-def _sniper(
-    holders: list[object] | None, risks: list[object] | None, graph: object
-) -> Decimal | None:
-    if holders is None:
-        return None
-    insider = Decimal(0)
-    for row in holders:
-        holder = _dict(row)
-        if holder is None or holder.get("insider") is not True:
-            continue
-        pct = parse_decimal(holder.get("pct"))
-        if pct is None:
-            return None
-        insider += pct
-    measured = insider
-    ambiguous = False
-    for row in risks or []:
-        risk = _dict(row)
-        name = (_text(_get(risk, "name")) or "").lower()
-        if not any(word in name for word in ("sniper", "bundle", "insider")):
-            continue
-        parsed = parse_decimal(_get(risk, "value"))
-        if parsed is None:
-            ambiguous = True
-        else:
-            measured = max(measured, parsed)
-    if ambiguous or (_positive(parse_decimal(graph)) is not None and insider == 0):
-        return None
-    return measured
 
 
 def _creator_pct(holders: list[object] | None, creator: str | None) -> Decimal | None:
