@@ -55,7 +55,12 @@ def render_report(ledger: Ledger, cfg: Settings) -> str:
     if extra:
         lines.append("other config versions in the trade ledger: " + ", ".join(extra))
         lines.append("")
-    for key, label in _book_labels(cfg):
+    prior = _prior_variants(ledger, cfg)
+    if prior:
+        listed = ", ".join(f"{variant}x" for variant in prior)
+        lines.append("prior-version variants kept in the ledger: " + listed)
+        lines.append("")
+    for key, label in _book_labels(cfg, ledger):
         lines.extend(_variant_section(ledger, cfg, key, label))
         lines.append("")
     lines.extend(_whale_section(ledger, cfg))
@@ -81,7 +86,7 @@ def render_status(
     total_realized = ZERO
     total_unreal = ZERO
     total_today = 0
-    for key, label in _book_labels(cfg):
+    for key, label in _book_labels(cfg, ledger):
         realized, unreal, today_n, halt, positions = _status_variant(ledger, key, today)
         total_realized += realized
         total_unreal += unreal
@@ -101,11 +106,54 @@ def render_status(
     return "\n".join(lines) + "\n"
 
 
-def _book_labels(cfg: Settings) -> list[tuple[int | str, str]]:
+def _book_labels(cfg: Settings, ledger: Ledger | None = None) -> list[tuple[int | str, str]]:
     rows: list[tuple[int | str, str]] = [(lev, f"variant {lev}x isolated") for lev in cfg.leverages]
     rows.append((WIDE_VARIANT, f"variant wide {cfg.wide_leverage}x isolated"))
     rows.append((CONFIRM_VARIANT, f"variant 4h {cfg.confirm_leverage}x isolated"))
+    if ledger is not None:
+        for variant in _retired_variants(ledger, cfg):
+            rows.append((variant, f"variant {variant}x retired"))
     return rows
+
+
+def _prior_variants(ledger: Ledger, cfg: Settings) -> list[int]:
+    """Leverage books that traded on an older config_version and are not active now."""
+    known = set(cfg.leverages) | {WIDE_VARIANT, CONFIRM_VARIANT}
+    rows = ledger.query(
+        "SELECT DISTINCT variant FROM trades WHERE config_version != ?",
+        (cfg.config_version,),
+    )
+    found: list[int] = []
+    for row in rows:
+        variant = int(row["variant"])
+        if variant in known or variant >= 100:
+            continue
+        found.append(variant)
+    return sorted(found)
+
+
+def _retired_variants(ledger: Ledger, cfg: Settings) -> list[int]:
+    """Variants dropped from config that still have opens or closes on this version.
+
+    Older config versions stay in the ledger and are named on the report header.
+    They are not given an empty section.
+    """
+    known = set(cfg.leverages) | {WIDE_VARIANT, CONFIRM_VARIANT}
+    rows = ledger.query(
+        """
+        SELECT DISTINCT variant FROM positions WHERE status = 'open'
+        UNION
+        SELECT DISTINCT variant FROM trades WHERE config_version = ?
+        """,
+        (cfg.config_version,),
+    )
+    found: list[int] = []
+    for row in rows:
+        variant = int(row["variant"])
+        if variant in known or variant >= 100:
+            continue
+        found.append(variant)
+    return sorted(found)
 
 
 def _status_variant(

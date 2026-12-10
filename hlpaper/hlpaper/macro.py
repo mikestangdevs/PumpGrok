@@ -1,9 +1,9 @@
-"""CPI and FOMC entry freeze. NFP is logged and does not gate.
+"""US macro entry freeze. High-impact releases gate. Noisy ones are logged.
 
 Release clocks are America/New_York, so daylight-saving shifts are handled by
-zoneinfo. The window is the release instant minus 60 minutes through the
-release instant plus 60 minutes, both ends included. An open position is not
-touched here.
+zoneinfo. Each tag has its own pre/post window, both ends included. An open
+position is not touched here. Dates live in the YAML calendar; official feeds
+can refresh that file, and a failed fetch leaves it unchanged.
 """
 
 from __future__ import annotations
@@ -22,11 +22,30 @@ COVERAGE = timedelta(days=30)
 ET = ZoneInfo("America/New_York")
 CT = ZoneInfo("America/Chicago")
 
-# tag -> (hour, minute, gates entries)
-_CLOCK: dict[str, tuple[int, int, bool]] = {
-    "CPI": (8, 30, True),
-    "FOMC": (14, 0, True),
-    "NFP": (8, 30, False),
+
+@dataclass(frozen=True)
+class _Clock:
+    hour: int
+    minute: int
+    gates: bool
+    before_minutes: int
+    after_minutes: int
+
+
+# High-impact prints gate. Claims, minutes, speeches, and NFP only log.
+# FOMC's after-window covers the 14:00 statement and the 14:30 press conference.
+# SPEECH has no default clock; each row carries its own ET time.
+_CLOCK: dict[str, _Clock] = {
+    "CPI": _Clock(8, 30, True, 60, 60),
+    "PPI": _Clock(8, 30, True, 60, 60),
+    "PCE": _Clock(8, 30, True, 60, 60),
+    "RETAIL": _Clock(8, 30, True, 60, 60),
+    "GDP": _Clock(8, 30, True, 60, 60),
+    "FOMC": _Clock(14, 0, True, 60, 90),
+    "NFP": _Clock(8, 30, False, 60, 60),
+    "CLAIMS": _Clock(8, 30, False, 30, 30),
+    "MINUTES": _Clock(14, 0, False, 30, 30),
+    "SPEECH": _Clock(0, 0, False, 15, 30),
 }
 
 
@@ -35,6 +54,8 @@ class MacroEvent:
     tag: str
     instant: datetime
     gates: bool
+    before: timedelta = WINDOW
+    after: timedelta = WINDOW
 
 
 def load_calendar(path: Path) -> tuple[MacroEvent, ...]:
@@ -63,20 +84,23 @@ def digest_rows(events: tuple[MacroEvent, ...]) -> list[dict[str, object]]:
             "tag": event.tag,
             "utc": event.instant.strftime("%Y-%m-%dT%H:%M:%SZ"),
             "gate": event.gates,
+            "before_m": int(event.before.total_seconds() // 60),
+            "after_m": int(event.after.total_seconds() // 60),
         }
         for event in events
     ]
 
 
 def apply_macro(view: Assessment, events: tuple[MacroEvent, ...], now: datetime) -> Assessment:
-    """Flat the entry during a CPI or FOMC window. NFP only sets event_tag."""
+    """Flat the entry during a gating release. Log-only tags set event_tag."""
     active = active_events(events, now)
     if not active:
         return view
-    tag = "+".join(event.tag for event in active)
+    tag = _join_tags(active)
+    gating = [event.tag for event in active if event.gates]
     reasons = view.reasons
     entry = view.entry
-    if any(event.gates for event in active):
+    if gating:
         reasons = reasons + ("macro_freeze",)
         entry = "flat"
     return Assessment(
@@ -89,6 +113,7 @@ def apply_macro(view: Assessment, events: tuple[MacroEvent, ...], now: datetime)
         range_pos=view.range_pos,
         reasons=reasons,
         event_tag=tag,
+        macro_gate="+".join(gating),
     )
 
 
@@ -98,12 +123,16 @@ def active_events(events: tuple[MacroEvent, ...], now: datetime) -> tuple[MacroE
 
 
 def next_event(events: tuple[MacroEvent, ...], now: datetime) -> MacroEvent | None:
-    """The release still inside its window, or the next one after that."""
+    """The release still inside its window, or the next one after that.
+
+    A gating print wins a tie with a log-only print at the same instant, so a
+    Thursday claims release does not hide CPI.
+    """
     moment = _aware(now)
-    live = [event for event in events if event.instant + WINDOW >= moment]
+    live = [event for event in events if event.instant + event.after >= moment]
     if not live:
         return None
-    return min(live, key=_sort_key)
+    return min(live, key=_next_key)
 
 
 def coverage_short(events: tuple[MacroEvent, ...], now: datetime) -> bool:
@@ -134,7 +163,7 @@ def skip_reason(view: Assessment) -> str:
     parts: list[str] = []
     for reason in view.reasons:
         if reason == "macro_freeze":
-            gate = "+".join(tag for tag in view.event_tag.split("+") if tag and tag != "NFP")
+            gate = view.macro_gate
             parts.append("macro_freeze:" + gate if gate else "macro_freeze")
         else:
             parts.append(reason)
@@ -150,9 +179,51 @@ def _one(row: object) -> MacroEvent:
         raise ValueError(f"unknown macro tag {tag}")
     date = str(row.get("date", ""))
     year, month, day = _ymd(date)
-    hour, minute, gates = clock
+    hour, minute, gates, before, after = _row_clock(row, tag, clock)
     local = datetime(year, month, day, hour, minute, tzinfo=ET)
-    return MacroEvent(tag=tag, instant=local.astimezone(UTC), gates=gates)
+    return MacroEvent(
+        tag=tag, instant=local.astimezone(UTC), gates=gates, before=before, after=after
+    )
+
+
+def _row_clock(
+    row: dict[str, object], tag: str, clock: _Clock
+) -> tuple[int, int, bool, timedelta, timedelta]:
+    raw_time = row.get("time")
+    if raw_time not in (None, ""):
+        hour, minute = _hhmm(str(raw_time))
+    elif tag == "SPEECH":
+        raise ValueError("SPEECH requires time HH:MM America/New_York")
+    else:
+        hour, minute = clock.hour, clock.minute
+    gates = clock.gates
+    if "gate" in row:
+        gates = bool(row["gate"])
+    before_m = (
+        clock.before_minutes if "before_minutes" not in row else int(str(row["before_minutes"]))
+    )
+    after_m = clock.after_minutes if "after_minutes" not in row else int(str(row["after_minutes"]))
+    if before_m < 0 or after_m < 0:
+        raise ValueError("macro window minutes must be >= 0")
+    return hour, minute, gates, timedelta(minutes=before_m), timedelta(minutes=after_m)
+
+
+def _hhmm(text: str) -> tuple[int, int]:
+    parts = text.split(":")
+    if len(parts) != 2 or len(parts[0]) != 2 or len(parts[1]) != 2:
+        raise ValueError(f"macro time must be HH:MM, got {text}")
+    hour, minute = int(parts[0]), int(parts[1])
+    if hour > 23 or minute > 59:
+        raise ValueError(f"macro time must be HH:MM, got {text}")
+    return hour, minute
+
+
+def _join_tags(events: tuple[MacroEvent, ...]) -> str:
+    tags: list[str] = []
+    for event in events:
+        if not tags or tags[-1] != event.tag:
+            tags.append(event.tag)
+    return "+".join(tags)
 
 
 def _ymd(date: str) -> tuple[int, int, int]:
@@ -163,7 +234,7 @@ def _ymd(date: str) -> tuple[int, int, int]:
 
 
 def _covers(event: MacroEvent, moment: datetime) -> bool:
-    return event.instant - WINDOW <= moment <= event.instant + WINDOW
+    return event.instant - event.before <= moment <= event.instant + event.after
 
 
 def _aware(now: datetime) -> datetime:
@@ -174,6 +245,10 @@ def _aware(now: datetime) -> datetime:
 
 def _sort_key(event: MacroEvent) -> tuple[datetime, str]:
     return event.instant, event.tag
+
+
+def _next_key(event: MacroEvent) -> tuple[datetime, int, str]:
+    return event.instant, 0 if event.gates else 1, event.tag
 
 
 def _utc(instant: datetime) -> str:

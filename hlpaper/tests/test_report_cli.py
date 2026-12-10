@@ -112,7 +112,7 @@ def test_status_counts_today(tmp_path: Path) -> None:
 def test_default_config_and_doctor(capsys) -> None:
     cfg = load_settings(ROOT / "config" / "default.yaml")
     assert cfg.taker_rate == Decimal("0.00045")
-    assert cfg.leverages == (3, 5, 10)
+    assert cfg.leverages == (3, 10)
     assert cfg.universe == (
         "BTC",
         "ETH",
@@ -165,7 +165,7 @@ def test_doctor_accepts_config_after_the_command(capsys) -> None:
     code = main(["doctor", "--config", str(ROOT / "config" / "default.yaml")])
     assert code == 0
     out = capsys.readouterr().out
-    assert "2026-12-07.1" in out
+    assert "2026-12-10.1" in out
     assert "HYPE" in out
     assert "XRP" in out
 

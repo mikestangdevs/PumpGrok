@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 from datetime import timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -11,7 +12,7 @@ from hlpaper.ledger import SCHEMA, Ledger
 from hlpaper.macro import MacroEvent
 from hlpaper.models import CONFIRM_VARIANT, WIDE_VARIANT, Position
 from hlpaper.portfolio import tighten_stop
-from tests.support import NOW, FakeSource, book_payload, candle_rows, meta_payload, settings
+from tests.support import NOW, NOW_MS, FakeSource, book_payload, candle_rows, meta_payload, settings
 
 
 def _cfg():
@@ -42,16 +43,22 @@ def test_cycle_opens_at_the_book_not_the_mark(tmp_path: Path) -> None:
     app = _app(tmp_path, source)
     run_cycle(app, NOW)
     opens = app.ledger.query("SELECT * FROM trades WHERE action = 'open'")
-    baseline = [row for row in opens if row["variant"] in (3, 5, 10)]
-    assert len(baseline) == 3
+    baseline = [row for row in opens if row["variant"] in (3, 10)]
+    assert len(baseline) == 2
     for row in opens:
         assert row["price"] == "100.5"
         assert row["config_version"] == app.cfg.config_version
         assert row["price"] != "100"
-    assert {row["variant"] for row in baseline} == {3, 5, 10}
-    assert {row["variant"] for row in opens} >= {3, 5, 10, WIDE_VARIANT, CONFIRM_VARIANT}
-    decisions = app.ledger.query("SELECT entry_bias, reasons FROM decisions")
+    assert {row["variant"] for row in baseline} == {3, 10}
+    assert {row["variant"] for row in opens} >= {3, 10, WIDE_VARIANT, CONFIRM_VARIANT}
+    decisions = app.ledger.query(
+        "SELECT entry_bias, reasons, trend, trend_1h, trend_4h, agree_4h FROM decisions"
+    )
     assert decisions[0]["entry_bias"] == "long"
+    assert decisions[0]["trend_1h"] == "long"
+    assert decisions[0]["trend"] == "long"
+    assert decisions[0]["trend_4h"] == "long"
+    assert int(decisions[0]["agree_4h"]) == 1
     features = app.ledger.query("SELECT COUNT(*) AS n FROM level_features")
     assert int(features[0]["n"]) > 0
 
@@ -189,7 +196,7 @@ def test_macro_freeze_blocks_entries_and_keeps_the_open_stop(tmp_path: Path) -> 
         for lev, book in app.books.items()
         if "BTC" in book.positions
     }
-    assert len(stops) == 3
+    assert len(stops) == 2
     later = NOW + timedelta(minutes=30)
     app.cfg = _quiet_cfg(macro_events=(MacroEvent("FOMC", later, True),))
     run_cycle(app, later)
@@ -303,3 +310,215 @@ def test_trail_helper_ignores_a_looser_short_stop() -> None:
     assert held < Decimal(110)
     assert not tighten_stop(pos, Decimal(100), Decimal(2), Decimal("2.75"))
     assert pos.stop == held
+
+
+def test_partial_bar_does_not_regime_exit(tmp_path: Path) -> None:
+    source = FakeSource()
+    app = _app(tmp_path, source)
+    run_cycle(app, NOW)
+    assert "BTC" in app.books[3].positions
+    flat = candle_rows(end="100", step="1")
+    partial = dict(flat[-1])
+    partial["t"] = str(NOW_MS)
+    partial["o"] = partial["h"] = partial["l"] = partial["c"] = "1"
+    source.candles = flat + [partial]
+    app.candles.clear()
+    app.candles_4h.clear()
+    run_cycle(app, NOW + timedelta(seconds=60))
+    assert "BTC" in app.books[3].positions
+    latest = app.ledger.query(
+        "SELECT trend, trend_1h, entry_bias FROM decisions ORDER BY id DESC LIMIT 1"
+    )[0]
+    assert latest["trend"] == "flat"
+    assert latest["trend_1h"] == "flat"
+    assert latest["entry_bias"] == "flat"
+
+
+def test_base_book_trail_arms_then_only_tightens(tmp_path: Path) -> None:
+    source = FakeSource()
+    app = _app(tmp_path, source)
+    run_cycle(app, NOW)
+    pos = app.books[3].positions["BTC"]
+    initial = pos.stop
+    atr = pos.entry - initial
+    # Initial stop is 1.5 ATR, so one ATR of price is two thirds of that distance.
+    one_atr = atr / Decimal("1.5")
+    quiet = pos.entry + one_atr * Decimal("0.4")
+    source.meta = meta_payload(mark=format(quiet, "f"))
+    source.book = book_payload(bid=format(quiet, "f"), ask=format(quiet + Decimal("0.5"), "f"))
+    run_cycle(app, NOW + timedelta(minutes=5))
+    assert app.books[3].positions["BTC"].stop == initial
+    favor = pos.entry + one_atr * Decimal(2)
+    source.meta = meta_payload(mark=format(favor, "f"))
+    source.book = book_payload(bid=format(favor, "f"), ask=format(favor + Decimal("0.5"), "f"))
+    run_cycle(app, NOW + timedelta(minutes=10))
+    tightened = app.books[3].positions["BTC"].stop
+    assert tightened > initial
+    mid = (tightened + favor) / Decimal(2)
+    source.meta = meta_payload(mark=format(mid, "f"))
+    source.book = book_payload(bid=format(mid, "f"), ask=format(mid + Decimal("0.5"), "f"))
+    run_cycle(app, NOW + timedelta(minutes=15))
+    assert app.books[3].positions["BTC"].stop == tightened
+    assert "BTC" in app.research["4h"].positions
+    assert (
+        app.research["4h"].positions["BTC"].stop > app.research["4h"].positions["BTC"].entry - atr
+    )
+
+
+def test_side_cap_leaves_the_other_side_open(tmp_path: Path) -> None:
+    source = FakeSource()
+    source.meta = _two_coin_meta()
+    cfg = settings(
+        universe=("BTC", "ETH"),
+        freeze_enabled=False,
+        whales_enabled=False,
+        range_block_fraction=Decimal(0),
+        quiet_volume_ratio=Decimal(0),
+        macro_events=(),
+        max_per_side=1,
+        max_open_positions=2,
+        max_hold_hours=0,
+        replace_flat=False,
+    )
+    ledger = Ledger(tmp_path / "book.sqlite", cfg.config_version, cfg.config_hash)
+    app = boot(cfg, source, ledger, tmp_path / "KILL")
+    run_cycle(app, NOW)
+    assert "BTC" in app.books[3].positions
+    assert "ETH" not in app.books[3].positions
+    reasons = {
+        row["reason"]
+        for row in app.ledger.query(
+            "SELECT reason FROM variant_actions WHERE variant = 3 AND coin = 'ETH'"
+        )
+    }
+    assert reasons == {"side_cap"}
+
+
+def test_stale_flat_position_exits_and_a_winner_stays(tmp_path: Path) -> None:
+    source = FakeSource()
+    cfg = _quiet_cfg(macro_events=(), max_hold_hours=48)
+    ledger = Ledger(tmp_path / "book.sqlite", cfg.config_version, cfg.config_hash)
+    app = boot(cfg, source, ledger, tmp_path / "KILL")
+    run_cycle(app, NOW)
+    young = app.books[10].positions["BTC"]
+    app.books[3].positions["BTC"].opened_ms = NOW_MS - 49 * 3_600_000
+    source.candles = candle_rows(end="100", step="1")
+    app.candles.clear()
+    app.candles_4h.clear()
+    run_cycle(app, NOW + timedelta(hours=1))
+    assert "BTC" not in app.books[3].positions
+    assert "BTC" in app.books[10].positions
+    reasons = {
+        str(row["reason"])
+        for row in app.ledger.query(
+            "SELECT reason FROM trades WHERE action = 'close' AND variant = 3"
+        )
+    }
+    assert "stale" in reasons
+    assert young.opened_ms == NOW_MS
+
+
+def test_retired_five_keeps_history_and_takes_no_new_trades(tmp_path: Path) -> None:
+    cfg = _quiet_cfg(macro_events=())
+    ledger = Ledger(tmp_path / "book.sqlite", cfg.config_version, cfg.config_hash)
+    ledger.save_variant(
+        (5, "9000", "0", "2026-12-05", "10000", "", cfg.config_version, cfg.config_hash)
+    )
+    ledger.insert_position(
+        (
+            5,
+            "ETH",
+            "long",
+            "1",
+            "100",
+            "90",
+            "80",
+            5,
+            "10",
+            "10",
+            "0",
+            "0",
+            "2026-12-05T00:00:00Z",
+            NOW_MS - 1000,
+            "",
+            "open",
+            "",
+            "0",
+            0,
+            cfg.config_version,
+            cfg.config_hash,
+        )
+    )
+    ledger.insert_trade(
+        (
+            "2026-12-07T00:00:00Z",
+            1,
+            "2026-12-07.1",
+            "old",
+            5,
+            "ETH",
+            "long",
+            "close",
+            "1",
+            "100",
+            "0",
+            "100",
+            "stop",
+            "1",
+        )
+    )
+    ledger.commit()
+    app = boot(cfg, FakeSource(), ledger, tmp_path / "KILL")
+    assert app.books[5].entries_enabled is False
+    assert "ETH" in app.books[5].positions
+    run_cycle(app, NOW)
+    opened = app.ledger.query("SELECT * FROM trades WHERE variant = 5 AND action = 'open'")
+    assert opened == []
+    skipped = app.ledger.query(
+        "SELECT reason FROM variant_actions WHERE variant = 5 AND coin = 'BTC'"
+    )
+    assert skipped
+    assert all(row["reason"] == "retired" for row in skipped)
+    from hlpaper.report import render_report
+
+    text = render_report(app.ledger, cfg)
+    assert "variant 5x retired" in text
+    assert "prior-version variants kept in the ledger: 5x" in text
+
+
+def test_old_decision_table_gains_regime_columns(tmp_path: Path) -> None:
+    path = tmp_path / "old.sqlite"
+    conn = sqlite3.connect(path)
+    conn.execute(
+        """
+        CREATE TABLE decisions (
+          id INTEGER PRIMARY KEY,
+          ts TEXT NOT NULL,
+          event_tag TEXT NOT NULL DEFAULT ''
+        )
+        """
+    )
+    conn.commit()
+    conn.close()
+    cfg = _cfg()
+    ledger = Ledger(path, cfg.config_version, cfg.config_hash)
+    cols = {str(row[1]) for row in ledger.query("PRAGMA table_info(decisions)")}
+    assert {"event_tag", "trend_1h", "trend_4h", "agree_4h"} <= cols
+
+
+def _two_coin_meta() -> list[object]:
+    payload = meta_payload()
+    meta = payload[0]
+    assert isinstance(meta, dict)
+    universe = meta["universe"]
+    assert isinstance(universe, list)
+    first = universe[0]
+    assert isinstance(first, dict)
+    second = dict(first)
+    second["name"] = "ETH"
+    ctxs = payload[1]
+    assert isinstance(ctxs, list)
+    return [
+        {"universe": [first, second], "marginTables": meta["marginTables"]},
+        [ctxs[0], ctxs[0]],
+    ]

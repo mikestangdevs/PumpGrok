@@ -44,25 +44,26 @@ were listed. The process re-reads meta every cycle and skips any name that
 disappears, with a log line. Tape backfill and whale features follow this
 list.
 
-| Name | Tier-0 max leverage | 3x | 5x | 10x |
-| --- | --- | --- | --- | --- |
-| BTC | 40 | yes | yes | yes |
-| ETH | 25 | yes | yes | yes |
-| SOL | 20 | yes | yes | yes |
-| HYPE | 10 | yes | yes | yes |
-| XRP | 20 | yes | yes | yes |
-| kPEPE | 10 | yes | yes | yes |
-| kBONK | 10 | yes | yes | yes |
-| WIF | 5 | yes | yes | skipped |
-| POPCAT | 3 | yes | skipped | skipped |
-| PENGU | 5 | yes | yes | skipped |
-| FARTCOIN | 10 | yes | yes | yes |
-| PUMP | 10 | yes | yes | yes |
+| Name | Tier-0 max leverage | 3x | 10x |
+| --- | --- | --- | --- |
+| BTC | 40 | yes | yes |
+| ETH | 25 | yes | yes |
+| SOL | 20 | yes | yes |
+| HYPE | 10 | yes | yes |
+| XRP | 20 | yes | yes |
+| kPEPE | 10 | yes | yes |
+| kBONK | 10 | yes | yes |
+| WIF | 5 | yes | skipped |
+| POPCAT | 3 | yes | skipped |
+| PENGU | 5 | yes | skipped |
+| FARTCOIN | 10 | yes | yes |
+| PUMP | 10 | yes | yes |
 
 HYPE is margin table 52: 10x from 0 notional, 5x from 20,000,000. XRP is
-margin table 53: 20x from 0, 10x from 40,000,000. At paper size the 3x, 5x,
-and 10x books all clear tier 0 for both. A 10x HYPE order is skipped if its
-notional reaches the 20,000,000 tier.
+margin table 53: 20x from 0, 10x from 40,000,000. At paper size the 3x and
+10x books clear tier 0 for both. A 10x HYPE order is skipped if its
+notional reaches the 20,000,000 tier. The 5x book is not started: under
+risk-based sizing it duplicated 3x. Old 5x rows stay in the ledger.
 
 Margin table ids below 50 are a single tier whose max leverage is the id
 (WIF 5, PENGU 5, POPCAT 3 on that date). Ids 50 and above come from
@@ -73,14 +74,16 @@ Leverage is not silently lowered.
 ## Strategy
 
 This is a starting idea. It is config-driven and unproven. Defaults live in
-`config/default.yaml` (`config_version: 2026-12-07.1`). Bump
+`config/default.yaml` (`config_version: 2026-12-10.1`). Bump
 `config_version` when the numbers change. If the file bytes change under the
 same version, the process logs a warning.
 
-Each cycle, on 1h candles:
+Each cycle, on closed 1h candles. The forming hour is not a trend input, so a
+one-minute print cannot flip the regime. The 4h check uses closed 4h bars the
+same way. Decisions store `trend_1h`, `trend_4h`, and `agree_4h`.
 
-- Regime: long when EMA20 is above EMA50 and the close is above EMA20.
-  Short is the mirror. Otherwise flat.
+- Regime: long when EMA20 is above EMA50 and the last closed bar's close is
+  above EMA20. Short is the mirror. Otherwise flat.
 - 7-day range: no new long in the top 10 percent of the range, no new short
   in the bottom 10 percent.
 - QUIET: no new entries when the last 24h base volume is below half the
@@ -90,23 +93,28 @@ Each cycle, on 1h candles:
   negative rate. With no prior open-interest sample, extreme funding alone
   blocks. Falling open interest does not block.
 - Liquidation freeze: see below. It blocks new entries only.
-- Macro freeze: no new entries from 60 minutes before a CPI release or an
-  FOMC statement through 60 minutes after, on every coin and every leverage
-  book. Open positions keep their stops. NFP is logged as `event_tag=NFP`
-  and does not block. Dates are in `config/macro_calendar.yaml`.
+- Macro freeze: no new entries around CPI, PPI, PCE, retail sales, GDP, and
+  FOMC rate decisions. Data prints use 60 minutes before through 60 minutes
+  after. FOMC uses 60 minutes before through 90 minutes after so the window
+  covers the 14:00 statement and the 14:30 press conference. NFP, initial
+  claims, FOMC minutes, and Fed speeches are logged and do not block. Dates
+  are in `config/macro_calendar.yaml`. Open positions keep their stops.
 
 An open position is closed when the mark crosses its stop, when the mark
 crosses its liquidation price, when isolated margin is inside maintenance,
 or when the regime flips to the opposite side. A flat regime holds. QUIET,
 crowding, and the range filter do not force an exit.
 
-## Three paper books
+## Two paper books
 
-`leverage_variants` defaults to 3, 5, and 10. Each variant has its own cash,
+`leverage_variants` defaults to 3 and 10. Each variant has its own cash,
 positions, halt, and report section. They start at 10,000 paper USD each.
 Risk per trade is 1 percent of that variant's equity. Size is
 `risk_usd / stop_distance`, with the stop at 1.5 times the 14-bar Wilder ATR.
-The quantity is rounded down to `szDecimals`.
+The quantity is rounded down to `szDecimals`. Leverage changes margin and the
+liquidation price. It does not change the quantity, so a 5x book repeated 3x
+and is not run. A book that still has an open 5x position keeps managing it
+and does not take a new trade. `hlpaper report` labels that section retired.
 
 The liquidation price must be at least 2 times as far from the fill as the
 stop is. A variant that cannot meet that, or whose leverage is above the
@@ -131,20 +139,30 @@ price does not drift. The 2x stop-distance skip uses that same entry price.
 
 ## Two extra paper books
 
-`wide` and `4h` sit beside the 3x, 5x, and 10x books. They do not change
-those books' stops, filters, or leverage. Both use 3x margin, 1 percent
-risk, and their own report section.
+`wide` and `4h` sit beside the 3x and 10x books. They do not change those
+books' filters. Both use 3x margin, 1 percent risk, and their own report
+section.
 
-`wide` places the initial stop at 2.75 ATR and trails it. The trail only
-moves in the direction that tightens the stop.
+`wide` places the initial stop at 2.75 ATR and trails it at 2.75 ATR.
 
-`4h` takes the same 1h EMA20/50 entry, and only when the 4h EMA20/50 trend
-points the same way. A flat or unready 4h trend skips that book.
+`4h` takes the same 1h EMA20/50 entry, and only when the closed 4h EMA20/50
+trend points the same way. A flat or unready 4h trend skips that book. It
+trails at 1.5 ATR.
 
-Other risk defaults: at most 2 open positions per variant, one position per
-coin per variant, and a daily loss halt at 5 percent of that variant's equity
-at the UTC day open. The halt blocks new entries. Stops, funding, and
-liquidation still run. The next UTC day clears a daily halt.
+Every book trails, and the trail only tightens. Baseline books and `4h` use
+1.5 ATR. The trail arms after 1 ATR of favorable movement, so a fresh trade
+is not ratcheted by the first tick. `wide` arms on the same 1 ATR rule and
+keeps the wider 2.75 ATR distance.
+
+Other risk defaults: at most 2 open positions per variant, at most 1 of them
+on a side, and one position per coin per variant. A second same-side entry
+is `side_cap` even when a slot is numerically free. A position held 48 hours
+that is flat or underwater exits as `stale`. With-trend winners are kept. If
+a new signal needs a slot, the oldest flat-trend position is closed as
+`replace`. If every slot is the opposite side and the oldest position is past
+48 hours, that position is closed as `rotate`. A daily loss halt at 5 percent
+of that variant's equity at the UTC day open blocks new entries. Stops,
+funding, and liquidation still run. The next UTC day clears a daily halt.
 
 ## Fills and funding
 
@@ -224,7 +242,7 @@ ATR stop past the nearest level instead of onto it, and resizes the trade so
 risk stays 1 percent. `block_into_level` skips an entry that is already within
 `into_level_atr` of a level in front of the trade. Either flag changes orders,
 The loader refuses either flag while `config_version` is `2026-12-05.1`.
-This file is `2026-12-07.1`. Both flags stay off.
+This file is `2026-12-10.1`. Both flags stay off.
 
 Timeframes from `candleSnapshot`: 1m, 5m, 15m, 30m, 1h, 4h, 1d, 1w. The 1h
 series is the one the regime filter already fetches. The others are cached.
@@ -302,8 +320,12 @@ python -m hlpaper run --mode paper --duration 960
 python -m hlpaper report
 python -m hlpaper status
 python -m pytest -q
+python scripts/refresh_macro_calendar.py
 ```
 
+`refresh_macro_calendar.py` rewrites `config/macro_calendar.yaml` from BLS,
+BEA, Census, the Fed calendar, and the DOL claims schedule. A feed that fails
+leaves that tag as it stands. If every feed fails, the file is not rewritten.
 Install and the user service are in `RUNBOOK.md`.
 
 ## Tests

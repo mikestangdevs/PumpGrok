@@ -5,7 +5,7 @@ from __future__ import annotations
 from decimal import Decimal
 
 from .config import Settings
-from .indicators import atr, is_quiet, range_position, trend_bias
+from .indicators import atr, closed_candles, is_quiet, range_position, trend_bias
 from .models import Assessment, Candle
 
 
@@ -51,8 +51,15 @@ def assess(
     previous_oi: Decimal | None,
     freeze: bool,
     cfg: Settings,
+    *,
+    now_ms: int | None = None,
+    bar_ms: int = 3_600_000,
 ) -> Assessment:
-    closes = [candle.close for candle in candles]
+    # Trend uses closed bars only. The forming bar's close is the live price
+    # and flips EMA crosses minute to minute. ATR, range, and quiet still see
+    # the live bar; they do not force a regime exit.
+    trend_rows = candles if now_ms is None else closed_candles(candles, now_ms, bar_ms)
+    closes = [candle.close for candle in trend_rows]
     trend = trend_bias(closes, cfg.ema_fast, cfg.ema_slow)
     atr_value = atr(candles, cfg.atr_period)
     bars = cfg.range_days * 24

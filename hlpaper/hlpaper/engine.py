@@ -1,4 +1,4 @@
-"""One paper cycle: public reads, filters, book fills, three leverage books."""
+"""One paper cycle: public reads, filters, book fills, and the leverage books."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ from .endpoints import LEADERBOARD_URL
 from .errors import DataError
 from .filters import assess
 from .funding import funding_payment, hours_due, rates_by_hour
-from .indicators import trend_bias
+from .indicators import closed_candles, trend_bias, trends_agree
 from .ledger import Ledger
 from .levels.context import into_level
 from .levels.feed import LevelCache
@@ -58,12 +58,16 @@ from .portfolio import (
     apply_funding,
     book_equity,
     book_unrealized,
+    choose_release,
     exit_kind,
     fresh_book,
+    is_stale,
     margin_breached,
     open_position,
     settle_close,
+    slot_block_reason,
     tighten_stop,
+    trail_armed,
     update_halt,
 )
 from .sizing import plan_entry
@@ -131,28 +135,97 @@ def load_books(ledger: Ledger, cfg: Settings) -> dict[int, Book]:
     for leverage in cfg.leverages:
         row = ledger.variant_row(leverage)
         if row is None:
-            books[leverage] = fresh_book(leverage, cfg.starting_equity)
+            books[leverage] = _baseline_book(fresh_book(leverage, cfg.starting_equity), cfg, True)
             continue
-        books[leverage] = _book_from_row(row, ledger.open_position_rows(leverage))
+        book = _book_from_row(row, ledger.open_position_rows(leverage))
+        books[leverage] = _baseline_book(book, cfg, True)
+    for leverage in _retired_open_variants(ledger, set(books)):
+        row = ledger.variant_row(leverage)
+        positions = ledger.open_position_rows(leverage)
+        if row is None:
+            book = fresh_book(leverage, cfg.starting_equity)
+            for pos_row in positions:
+                pos = _position_from_row(pos_row)
+                book.positions[pos.coin] = pos
+        else:
+            book = _book_from_row(row, positions)
+        # Dropped variants stay in the ledger. Keep managing opens; take no new risk.
+        books[leverage] = _baseline_book(book, cfg, False)
     return books
 
 
+def _baseline_book(book: Book, cfg: Settings, entries: bool) -> Book:
+    book.trail = True
+    book.trail_multiple = cfg.trail_atr_multiple
+    book.trail_arm = cfg.trail_arm_atr
+    book.entries_enabled = entries
+    if not book.strategy:
+        book.strategy = "baseline"
+    return book
+
+
+def _retired_open_variants(ledger: Ledger, active: set[int]) -> list[int]:
+    rows = ledger.query("SELECT DISTINCT variant FROM positions WHERE status = 'open'")
+    found: list[int] = []
+    for row in rows:
+        variant = int(row["variant"])
+        if variant in active or variant >= 100:
+            continue
+        found.append(variant)
+    return sorted(found)
+
+
 def load_research(ledger: Ledger, cfg: Settings) -> dict[str, Book]:
-    """Wide-stop and 4h-agreement books. They do not replace 3x, 5x, or 10x."""
+    """Wide-stop and 4h-agreement books. They sit beside the baseline books."""
     specs = (
-        ("wide", WIDE_VARIANT, cfg.wide_leverage, cfg.wide_stop_atr, True, False),
-        ("4h", CONFIRM_VARIANT, cfg.confirm_leverage, None, False, True),
+        (
+            "wide",
+            WIDE_VARIANT,
+            cfg.wide_leverage,
+            cfg.wide_stop_atr,
+            cfg.wide_trail_atr,
+            cfg.wide_trail_arm,
+            False,
+        ),
+        (
+            "4h",
+            CONFIRM_VARIANT,
+            cfg.confirm_leverage,
+            None,
+            cfg.confirm_trail_atr,
+            cfg.confirm_trail_arm,
+            True,
+        ),
     )
     books: dict[str, Book] = {}
-    for tag, book_id, leverage, stop, trail, confirm in specs:
+    for tag, book_id, leverage, stop, trail_multiple, trail_arm, confirm in specs:
         row = ledger.variant_row(book_id)
         positions = ledger.open_position_rows(book_id)
         if row is None:
             books[tag] = _research_fresh(
-                tag, book_id, leverage, stop, trail, confirm, cfg.starting_equity
+                tag,
+                book_id,
+                leverage,
+                stop,
+                trail_multiple,
+                trail_arm,
+                confirm,
+                cfg.starting_equity,
             )
             continue
-        books[tag] = _hydrate(leverage, tag, tag, book_id, stop, trail, confirm, row, positions)
+        books[tag] = _hydrate(
+            leverage,
+            tag,
+            tag,
+            book_id,
+            stop,
+            True,
+            confirm,
+            row,
+            positions,
+            trail_multiple,
+            trail_arm,
+        )
     return books
 
 
@@ -165,7 +238,8 @@ def _research_fresh(
     book_id: int,
     leverage: int,
     stop: Decimal | None,
-    trail: bool,
+    trail_multiple: Decimal,
+    trail_arm: Decimal,
     confirm: bool,
     equity: Decimal,
 ) -> Book:
@@ -174,7 +248,9 @@ def _research_fresh(
     book.strategy = tag
     book.book_id = book_id
     book.stop_multiple = stop
-    book.trail = trail
+    book.trail = True
+    book.trail_multiple = trail_multiple
+    book.trail_arm = trail_arm
     book.confirm_4h = confirm
     return book
 
@@ -224,6 +300,7 @@ def run_cycle(app: App, now: datetime) -> None:
     states = _coin_states(app, assets, now_ms, ts, freeze)
     marks = _marks(states, each_book(app))
     _funding_and_exits(app, states, now_ms, ts)
+    _release_stale(app, states, now_ms, ts)
     _halts(app, marks, now, app.kill_path.is_file())
     if app.kill_path.is_file():
         _flatten(app, states, now_ms, ts)
@@ -275,6 +352,8 @@ def _hydrate(
     confirm: bool,
     row: object,
     pos_rows: list[object],
+    trail_multiple: Decimal | None = None,
+    trail_arm: Decimal = ZERO,
 ) -> Book:
     book = Book(
         leverage=leverage,
@@ -290,6 +369,8 @@ def _hydrate(
         stop_multiple=stop,
         trail=trail,
         confirm_4h=confirm,
+        trail_multiple=trail_multiple,
+        trail_arm=trail_arm,
     )
     for pos_row in pos_rows:
         pos = _position_from_row(pos_row)
@@ -347,6 +428,8 @@ def _coin_states(
                 app.prev_oi.get(asset.name),
                 freeze,
                 app.cfg,
+                now_ms=now_ms,
+                bar_ms=3_600_000,
             ),
             app.cfg.macro_events,
             datetime.fromtimestamp(now_ms / 1000, UTC),
@@ -361,10 +444,9 @@ def _coin_states(
             else:
                 bids, asks = parsed
                 book_ok = True
-        _record_filter(app, asset, view, freeze, ts, now_ms)
-        states.append(
-            CoinState(asset, candles, view, bids, asks, book_ok, _trend_4h(app, asset.name, now_ms))
-        )
+        trend_4h = _trend_4h(app, asset.name, now_ms)
+        _record_filter(app, asset, view, freeze, ts, now_ms, trend_4h)
+        states.append(CoinState(asset, candles, view, bids, asks, book_ok, trend_4h))
     return states
 
 
@@ -372,7 +454,10 @@ def _trend_4h(app: App, coin: str, now_ms: int) -> str:
     candles = _refresh_4h(app, coin, now_ms)
     if not candles:
         return "unready"
-    return trend_bias([candle.close for candle in candles], app.cfg.ema_fast, app.cfg.ema_slow)
+    closed = closed_candles(candles, now_ms, 4 * 3_600_000)
+    if not closed:
+        return "unready"
+    return trend_bias([candle.close for candle in closed], app.cfg.ema_fast, app.cfg.ema_slow)
 
 
 def _refresh_4h(app: App, coin: str, now_ms: int) -> list[Candle] | None:
@@ -440,13 +525,15 @@ def _record_filter(
     freeze: bool,
     ts: str,
     now_ms: int,
+    trend_4h: str,
 ) -> None:
     atr_text = s(view.atr) if view.atr is not None else "na"
     range_text = s(view.range_pos) if view.range_pos is not None else "na"
     reason_text = ",".join(view.reasons) if view.reasons else "none"
     log.info(
         "filter coin=%s trend=%s entry=%s quiet=%s crowded=%s extended=%s freeze=%s "
-        "funding=%s oi=%s mark=%s atr=%s range=%s reasons=%s event_tag=%s",
+        "funding=%s oi=%s mark=%s atr=%s range=%s reasons=%s event_tag=%s "
+        "trend_1h=%s trend_4h=%s agree_4h=%s",
         asset.name,
         view.trend,
         view.entry,
@@ -461,6 +548,9 @@ def _record_filter(
         range_text,
         reason_text,
         view.event_tag or "none",
+        view.trend,
+        trend_4h,
+        trends_agree(view.trend, trend_4h),
     )
     version, config_hash = app.cfg.config_version, app.cfg.config_hash
     app.ledger.insert_decision(
@@ -483,6 +573,9 @@ def _record_filter(
             range_text,
             reason_text,
             view.event_tag,
+            view.trend,
+            trend_4h,
+            trends_agree(view.trend, trend_4h),
         )
     )
 
@@ -506,10 +599,14 @@ def _funding_and_exits(app: App, states: list[CoinState], now_ms: int, ts: str) 
                 # Status reads liq_px from the ledger. Funding writes that column
                 # before this refresh, so persist the entry price on the same cycle.
                 _touch_position(app, pos)
+            distance = book.trail_multiple
+            if distance is None:
+                distance = book.stop_multiple
             if (
                 book.trail
-                and book.stop_multiple is not None
-                and tighten_stop(pos, state.asset.mark, state.view.atr, book.stop_multiple)
+                and distance is not None
+                and trail_armed(pos, state.asset.mark, state.view.atr, book.trail_arm)
+                and tighten_stop(pos, state.asset.mark, state.view.atr, distance)
             ):
                 _touch_position(app, pos)
             kind = exit_kind(
@@ -716,9 +813,26 @@ def _entries(
     ts: str,
     marks: dict[str, Decimal],
 ) -> None:
+    by_name = {state.asset.name: state for state in states}
     for state in states:
         for book in each_book(app):
-            _one_entry(app, book, state, now_ms, ts, marks)
+            _one_entry(app, book, state, now_ms, ts, marks, by_name)
+
+
+def _release_stale(app: App, states: list[CoinState], now_ms: int, ts: str) -> None:
+    """Close flat or underwater positions held past max_hold. With-trend winners stay."""
+    if app.cfg.max_hold_hours <= 0:
+        return
+    hold_ms = app.cfg.max_hold_hours * 3_600_000
+    by_name = {state.asset.name: state for state in states}
+    for book in each_book(app):
+        for coin in list(book.positions):
+            state = by_name.get(coin)
+            pos = book.positions.get(coin)
+            if state is None or pos is None or not state.book_ok:
+                continue
+            if is_stale(pos, state.view.trend, state.asset.mark, now_ms, hold_ms):
+                _close(app, book, state, pos, "stale", now_ms, ts, force=True)
 
 
 def _one_entry(
@@ -728,6 +842,7 @@ def _one_entry(
     now_ms: int,
     ts: str,
     marks: dict[str, Decimal],
+    by_name: dict[str, CoinState],
 ) -> None:
     variant = book.variant_key()
     if state.view.entry not in ("long", "short"):
@@ -737,14 +852,18 @@ def _one_entry(
     if confirm:
         _action(app, variant, state.asset.name, "skip", confirm, ts, now_ms)
         return
-    blocked = _entry_blocked(app, book, state.asset.name)
+    side = 1 if state.view.entry == "long" else -1
+    blocked = _entry_blocked(app, book, state.asset.name, side)
+    if blocked in ("max_positions", "side_cap"):
+        freed = _free_slot(app, book, state, side, now_ms, ts, marks, by_name)
+        if freed:
+            blocked = _entry_blocked(app, book, state.asset.name, side)
     if blocked:
         _action(app, variant, state.asset.name, "skip", blocked, ts, now_ms)
         return
     if not state.book_ok:
         _action(app, variant, state.asset.name, "skip", "empty_book", ts, now_ms)
         return
-    side = 1 if state.view.entry == "long" else -1
     levels = state.asks if side == 1 else state.bids
     atr_value = state.view.atr if state.view.atr is not None else ZERO
     plan, why = plan_entry(
@@ -937,14 +1056,91 @@ def _update_levels(app: App, states: list[CoinState], now_ms: int, ts: str) -> N
     )
 
 
-def _entry_blocked(app: App, book: Book, coin: str) -> str:
+def _free_slot(
+    app: App,
+    book: Book,
+    state: CoinState,
+    side: int,
+    now_ms: int,
+    ts: str,
+    marks: dict[str, Decimal],
+    by_name: dict[str, CoinState],
+) -> bool:
+    """Close one stale or flat position when a new signal needs the slot."""
+    hold_ms = app.cfg.max_hold_hours * 3_600_000
+    trends = {name: coin_state.view.trend for name, coin_state in by_name.items()}
+    chosen = choose_release(
+        book.positions,
+        trends,
+        now_ms,
+        side,
+        max_open=app.cfg.max_open_positions,
+        max_per_side=app.cfg.max_per_side,
+        max_hold_ms=hold_ms,
+        replace_flat=app.cfg.replace_flat,
+    )
+    if chosen is None:
+        return False
+    coin, reason = chosen
+    held = by_name.get(coin)
+    pos = book.positions.get(coin)
+    if held is None or pos is None or not held.book_ok:
+        return False
+    if not _replacement_fits(app, book, state, side, pos, held.asset.mark, marks):
+        return False
+    _close(app, book, held, pos, reason, now_ms, ts, force=True)
+    return coin not in book.positions
+
+
+def _replacement_fits(
+    app: App,
+    book: Book,
+    state: CoinState,
+    side: int,
+    leaving: Position,
+    exit_mark: Decimal,
+    marks: dict[str, Decimal],
+) -> bool:
+    """True when the new order still sizes after the freed margin comes back.
+
+    Closing a winner and then failing the new order would donate the slot.
+    The estimate ignores favorable exit slippage so a thin book does not look richer.
+    """
+    if not state.book_ok or state.view.atr is None:
+        return False
+    price_pnl = Decimal(leaving.side) * (exit_mark - leaving.entry) * leaving.qty
+    fee = abs(exit_mark * leaving.qty) * app.cfg.taker_rate
+    credit = leaving.isolated_margin + price_pnl - fee
+    if credit < 0:
+        credit = ZERO
+    plan, _why = plan_entry(
+        side=side,
+        equity=book_equity(book, marks),
+        cash=book.cash + credit,
+        atr_value=state.view.atr,
+        tiers=state.asset.tiers,
+        leverage=book.leverage,
+        sz_decimals=state.asset.sz_decimals,
+        levels=state.asks if side == 1 else state.bids,
+        cfg=app.cfg,
+        stop_atr_multiple=book.stop_multiple,
+    )
+    return plan is not None
+
+
+def _entry_blocked(app: App, book: Book, coin: str, side: int) -> str:
+    if not book.entries_enabled:
+        return "retired"
     if book.halt_reason:
         return "halt:" + book.halt_reason
     if coin in book.positions:
         return "already_open"
-    if len(book.positions) >= app.cfg.max_open_positions:
-        return "max_positions"
-    return ""
+    return slot_block_reason(
+        book.positions,
+        side,
+        app.cfg.max_open_positions,
+        app.cfg.max_per_side,
+    )
 
 
 def _position_values(leverage: int | str, pos: Position) -> tuple[object, ...]:

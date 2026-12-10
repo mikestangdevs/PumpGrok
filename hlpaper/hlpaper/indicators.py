@@ -21,6 +21,27 @@ def ema(values: list[Decimal], period: int) -> Decimal | None:
     return acc
 
 
+def closed_candles(candles: list[Candle], now_ms: int, interval_ms: int) -> list[Candle]:
+    """Drop the bar that has not closed yet.
+
+    Venue snapshots include the forming bar. Its close is the live price, so an
+    EMA cross flips minute to minute until the bar completes. `t` is the open
+    time; the bar closes at `t + interval_ms`.
+    """
+    if interval_ms <= 0 or not candles:
+        return candles
+    if now_ms < candles[-1].t + interval_ms:
+        return candles[:-1]
+    return candles
+
+
+def trends_agree(trend_a: str, trend_b: str) -> int:
+    """1 when both clocks are the same directional trend, else 0."""
+    if trend_a in ("long", "short") and trend_a == trend_b:
+        return 1
+    return 0
+
+
 def trend_bias(closes: list[Decimal], fast: int, slow: int) -> str:
     fast_ema = ema(closes, fast)
     slow_ema = ema(closes, slow)

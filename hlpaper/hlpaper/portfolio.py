@@ -102,6 +102,84 @@ def margin_breached(pos: Position, mark: Decimal, tiers: tuple[Tier, ...]) -> bo
     return pos.isolated_margin <= maintenance_required(mark, pos.qty, tiers)
 
 
+def trail_armed(pos: Position, mark: Decimal, atr_value: Decimal | None, arm: Decimal) -> bool:
+    """True once price has moved `arm` ATRs in favor. Zero arm trails immediately."""
+    if atr_value is None or atr_value <= 0 or mark <= 0:
+        return False
+    if arm <= 0:
+        return True
+    favor = (mark - pos.entry) * Decimal(pos.side)
+    return favor >= atr_value * arm
+
+
+def is_stale(
+    pos: Position,
+    trend: str,
+    mark: Decimal,
+    now_ms: int,
+    max_hold_ms: int,
+) -> bool:
+    """A flat or underwater position held past max_hold. Winners with the trend stay."""
+    if max_hold_ms <= 0 or now_ms - pos.opened_ms < max_hold_ms:
+        return False
+    if trend == "flat":
+        return True
+    return unrealized(pos, mark) <= 0
+
+
+def slot_block_reason(
+    positions: dict[str, Position],
+    new_side: int,
+    max_open: int,
+    max_per_side: int,
+) -> str:
+    """Why a new entry cannot take a slot. Empty string means a slot is free."""
+    if max_per_side > 0:
+        same = sum(1 for pos in positions.values() if pos.side == new_side)
+        if same >= max_per_side and len(positions) < max_open:
+            return "side_cap"
+    if len(positions) >= max_open:
+        return "max_positions"
+    if max_per_side > 0:
+        same = sum(1 for pos in positions.values() if pos.side == new_side)
+        if same >= max_per_side:
+            return "side_cap"
+    return ""
+
+
+def choose_release(
+    positions: dict[str, Position],
+    trends: dict[str, str],
+    now_ms: int,
+    new_side: int,
+    *,
+    max_open: int,
+    max_per_side: int,
+    max_hold_ms: int,
+    replace_flat: bool,
+) -> tuple[str, str] | None:
+    """Coin to close so `new_side` can enter, and the close reason.
+
+    Flat-trend positions are the first choice: the thesis is gone and the slot
+    is only occupied because a flat regime holds. If every slot is the opposite
+    side and the oldest position is past max_hold, rotate that one so a regime
+    shift is not stuck behind multi-day same-side winners.
+    """
+    if slot_block_reason(positions, new_side, max_open, max_per_side) == "":
+        return None
+    if replace_flat:
+        flats = [pos for pos in positions.values() if trends.get(pos.coin) == "flat"]
+        if flats:
+            oldest = min(flats, key=lambda pos: (pos.opened_ms, pos.coin))
+            return oldest.coin, "replace"
+    same = [pos for pos in positions.values() if pos.side == new_side]
+    if max_hold_ms > 0 and positions and not same:
+        oldest = min(positions.values(), key=lambda pos: (pos.opened_ms, pos.coin))
+        if now_ms - oldest.opened_ms >= max_hold_ms:
+            return oldest.coin, "rotate"
+    return None
+
+
 def tighten_stop(
     pos: Position, mark: Decimal, atr_value: Decimal | None, multiple: Decimal
 ) -> bool:
