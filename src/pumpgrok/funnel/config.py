@@ -131,6 +131,15 @@ class FunnelConfig:
     lab_min_n: int
     forward_marks_per_poll: int
     solana_rpc: str
+    fast_rug_window_seconds: int
+    fast_rug_poll_seconds: int
+    fast_rug_fresh_ms: int
+    fast_rug_liquidity_drop_pct: Decimal
+    fast_rug_hard_stop_pct: Decimal
+    liquidity_velocity_pct: Decimal
+    liquidity_velocity_window_ms: int
+    price_velocity_pct: Decimal
+    quote_drain_pct: Decimal
     count_versions: tuple[str, ...] = ()
 
 
@@ -162,7 +171,7 @@ def _build(raw: object) -> FunnelConfig:
     entries = _table(root, "entries")
     wallets = _table(root, "smart_wallets")
     judge = _table(root, "judge")
-    return FunnelConfig(
+    built = FunnelConfig(
         ledger_path=_path(funnel, "ledger_path"),
         kill_switch_file=_path(funnel, "kill_switch_file"),
         poll_seconds=_int(funnel, "poll_seconds", 1, 3600),
@@ -251,8 +260,33 @@ def _build(raw: object) -> FunnelConfig:
         lab_min_n=_int(funnel, "lab_min_n", 1, 10_000),
         forward_marks_per_poll=_int(funnel, "forward_marks_per_poll", 0, 10),
         solana_rpc=_url(sources, "solana_rpc", scheme="https", mint_template=False),
+        fast_rug_window_seconds=_int(funnel, "fast_rug_window_seconds", 30, 3600),
+        fast_rug_poll_seconds=_int(funnel, "fast_rug_poll_seconds", 1, 60),
+        fast_rug_fresh_ms=_int(funnel, "fast_rug_fresh_ms", 1_000, 120_000),
+        fast_rug_liquidity_drop_pct=_dec(
+            exits, "fast_rug_liquidity_drop_pct", Decimal("0.01"), Decimal("0.99")
+        ),
+        fast_rug_hard_stop_pct=_dec(exits, "fast_rug_hard_stop_pct", Decimal("-0.99"), Decimal(0)),
+        liquidity_velocity_pct=_dec(
+            exits, "liquidity_velocity_pct", Decimal("0.01"), Decimal("0.99")
+        ),
+        liquidity_velocity_window_ms=_int(exits, "liquidity_velocity_window_ms", 1_000, 600_000),
+        price_velocity_pct=_dec(exits, "price_velocity_pct", Decimal("0.01"), Decimal("0.99")),
+        quote_drain_pct=_dec(exits, "quote_drain_pct", Decimal("0.01"), Decimal("0.99")),
         count_versions=_count_versions(funnel, _version(funnel)),
     )
+    _check_fast_rug(built)
+    return built
+
+
+def _check_fast_rug(cfg: FunnelConfig) -> None:
+    """The early window must be stricter than the later stops, and poll faster."""
+    if cfg.fast_rug_poll_seconds >= cfg.poll_seconds:
+        raise FunnelConfigError("fast_rug_poll_seconds must be below poll_seconds")
+    if cfg.fast_rug_liquidity_drop_pct > cfg.liquidity_drop_pct:
+        raise FunnelConfigError("fast_rug_liquidity_drop_pct looser than liquidity_drop_pct")
+    if cfg.fast_rug_hard_stop_pct < cfg.hard_stop_pct:
+        raise FunnelConfigError("fast_rug_hard_stop_pct looser than hard_stop_pct")
 
 
 def _table(root: dict[str, object], name: str) -> dict[str, object]:

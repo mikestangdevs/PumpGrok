@@ -349,7 +349,8 @@ def test_mark_fields_do_not_change_the_exit_order() -> None:
     assert left == right
     assert left is not None
     assert left.reason == "hard_stop"
-    assert left.mid_price == Decimal("0.0007")
+    # The sample is 2s old and the pool is intact, so the stop fills at the early stop.
+    assert left.mid_price == pos.entry_price * (Decimal(1) + cfg.fast_rug_hard_stop_pct)
 
 
 def test_pair_meta_is_stored_without_changing_the_price() -> None:

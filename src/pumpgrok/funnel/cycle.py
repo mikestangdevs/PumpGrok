@@ -74,6 +74,10 @@ def open_position(
         entry_top_holder_pct=facts.largest_holder_pct or Decimal(0),
         entry_lp_locked_pct=facts.lp_locked_pct or Decimal(0),
         config_version=cfg.config_version,
+        entry_quote_reserve_sol=facts.quote_reserve_sol or Decimal(0),
+        last_liquidity_usd=liquidity,
+        last_quote_reserve_sol=facts.quote_reserve_sol or Decimal(0),
+        sample_ms=epoch_ms,
     )
     trade = Trade(
         position_id=position_id,
@@ -148,7 +152,8 @@ def apply_exit(
     tokens = min(order.tokens, pos.tokens_remaining)
     before = pos.tokens_remaining
     cost = pos.cost_usd_remaining * (tokens / before)
-    fill = sell_fill(tokens, order.mid_price, cost, cfg.fee_bps_per_side, cfg.slippage_bps)
+    slippage = cfg.slippage_bps if order.slippage_bps is None else order.slippage_bps
+    fill = sell_fill(tokens, order.mid_price, cost, cfg.fee_bps_per_side, slippage)
     pos.tokens_remaining = before - tokens
     pos.cost_usd_remaining -= cost
     pos.realized_pnl_usd += fill.pnl_usd
@@ -220,9 +225,23 @@ def unrealized_pnl(pos: Position, cfg: FunnelConfig) -> Decimal:
 def consider_mark(
     pos: Position, mark: Mark, cfg: FunnelConfig, now_ms: int, *, kill: bool
 ) -> ExitOrder | None:
-    """Update the peak, then ask the exit rules."""
+    """Ask the exit rules against the previous sample, then store this mark."""
+    order = plan_exit(pos, mark, cfg, now_ms, kill=kill)
     note_fresh_mark(pos, mark, now_ms)
-    return plan_exit(pos, mark, cfg, now_ms, kill=kill)
+    _remember_sample(pos, mark, now_ms)
+    return order
+
+
+def _remember_sample(pos: Position, mark: Mark, now_ms: int) -> None:
+    """Keep the last positive liquidity and quote so the next poll can see velocity."""
+    if mark.liquidity_usd is not None and mark.liquidity_usd > 0:
+        pos.last_liquidity_usd = mark.liquidity_usd
+    if mark.quote_reserve_sol is not None and mark.quote_reserve_sol > 0:
+        pos.last_quote_reserve_sol = mark.quote_reserve_sol
+    priced = mark.price_usd is not None and mark.price_usd > 0
+    pooled = mark.liquidity_usd is not None and mark.liquidity_usd > 0
+    if priced or pooled:
+        pos.sample_ms = now_ms
 
 
 def _weight(signal: SignalSource, mint: str) -> Decimal:
