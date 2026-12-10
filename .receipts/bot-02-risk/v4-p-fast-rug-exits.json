@@ -1,0 +1,42 @@
+{
+  "task_id": "fast-rug-exit-protection",
+  "bot": "bot-02-risk",
+  "branch": "cursor/bot-02-risk-fast-rug-3ed5",
+  "approved_by": "human:pending-review",
+  "purpose": "Tighten paper fast-rug and liquidity_drop exits after the 2026-12-10 desk audit.",
+  "commands": [
+    {
+      "cmd": "make lint",
+      "exit_code": 0,
+      "id": "lint"
+    },
+    {
+      "cmd": "make typecheck",
+      "exit_code": 0,
+      "id": "types"
+    },
+    {
+      "cmd": "uv run pytest -q tests/funnel",
+      "exit_code": 0,
+      "id": "funnel"
+    }
+  ],
+  "claims": [
+    {
+      "claim": "ruff check and format check pass",
+      "evidence_command_index": 0
+    },
+    {
+      "claim": "mypy --strict on src passes",
+      "evidence_command_index": 1
+    },
+    {
+      "claim": "funnel tests pass, including the new fast-rug and liquidity_drop cases",
+      "evidence_command_index": 2
+    }
+  ],
+  "unverified": [
+    "make test exits 1. Coverage is 87.70 percent against the 89.9 percent floor. Three failures are outside this diff: funnel/pda.py names a local sign, and four already-tracked hlpaper receipt files are not on the receipt allowlist.",
+    "No live paper session was run. The five-second early-window cadence was checked with a virtual clock only."
+  ]
+}

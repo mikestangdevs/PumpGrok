@@ -5,7 +5,20 @@ from __future__ import annotations
 from dataclasses import dataclass
 from decimal import Decimal
 
-__all__ = ["BuyFill", "SellFill", "buy_fill", "scaled_slippage_bps", "sell_fill"]
+__all__ = [
+    "INTACT_POOL_FRACTION",
+    "BuyFill",
+    "SellFill",
+    "buy_fill",
+    "drain_slippage_bps",
+    "protective_mid",
+    "scaled_slippage_bps",
+    "sell_fill",
+]
+
+# A pool that still holds this share of its entry depth can pay a resting stop.
+# Below it, the paper sell uses the observed print.
+INTACT_POOL_FRACTION = Decimal("0.70")
 
 
 @dataclass(frozen=True)
@@ -49,6 +62,64 @@ def scaled_slippage_bps(
     scaled = (Decimal(slippage_bps) * below_usd / liquidity_usd).to_integral_value()
     capped = min(Decimal(cap_bps), max(Decimal(slippage_bps), scaled))
     return int(capped)
+
+
+def drain_slippage_bps(
+    slippage_bps: int,
+    liquidity_usd: Decimal | None,
+    *,
+    below_usd: Decimal,
+    cap_bps: int,
+) -> int:
+    """Slippage for a protective sell. An empty pool pays the cap."""
+    if liquidity_usd is not None and liquidity_usd <= 0:
+        return cap_bps
+    return scaled_slippage_bps(slippage_bps, liquidity_usd, below_usd=below_usd, cap_bps=cap_bps)
+
+
+def protective_mid(
+    observed_mid: Decimal,
+    entry_price: Decimal,
+    stop_pct: Decimal,
+    *,
+    fresh: bool,
+    entry_liquidity: Decimal,
+    observed_liquidity: Decimal | None,
+) -> Decimal:
+    """Fill a watched gap at the stop while the pool can still pay it.
+
+    A fresh prior sample means the desk was marking the position. If this print
+    gapped through the stop and the pool still holds most of its entry depth,
+    the paper stop fills at the stop. A drained pool, or a sample that went
+    stale, fills at the observed print.
+    """
+    if not _stop_is_marketable(
+        observed_mid,
+        entry_price,
+        fresh=fresh,
+        entry_liquidity=entry_liquidity,
+        observed_liquidity=observed_liquidity,
+    ):
+        return observed_mid
+    stop_price = entry_price * (Decimal(1) + stop_pct)
+    if observed_mid >= stop_price:
+        return observed_mid
+    return stop_price
+
+
+def _stop_is_marketable(
+    observed_mid: Decimal,
+    entry_price: Decimal,
+    *,
+    fresh: bool,
+    entry_liquidity: Decimal,
+    observed_liquidity: Decimal | None,
+) -> bool:
+    if not fresh or entry_price <= 0 or observed_mid <= 0:
+        return False
+    if observed_liquidity is None or entry_liquidity <= 0:
+        return False
+    return observed_liquidity / entry_liquidity >= INTACT_POOL_FRACTION
 
 
 def _rates(fee_bps: int, slippage_bps: int) -> tuple[Decimal, Decimal]:

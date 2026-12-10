@@ -375,6 +375,14 @@ class Ledger:
             self._conn().execute(
                 "ALTER TABLE positions ADD COLUMN empty_pair_streak INTEGER NOT NULL DEFAULT 0"
             )
+        self._add_text("positions", "entry_quote_reserve_sol")
+        self._add_text("positions", "last_liquidity_usd")
+        self._add_text("positions", "last_quote_reserve_sol")
+        cols = {str(row[1]) for row in self._conn().execute("PRAGMA table_info(positions)")}
+        if "sample_ms" not in cols:
+            self._conn().execute(
+                "ALTER TABLE positions ADD COLUMN sample_ms INTEGER NOT NULL DEFAULT 0"
+            )
 
     def _add_text(self, table: str, column: str) -> None:
         cols = {str(row[1]) for row in self._conn().execute(f"PRAGMA table_info({table})")}
@@ -415,9 +423,10 @@ class Ledger:
               tokens_original, tokens_remaining, cost_usd_original, cost_usd_remaining,
               entry_price, entry_liquidity_usd, last_price, peak_price, creator,
               creator_pct_entry, creator_pct_now, creator_checked_ms, realized_pnl_usd,
-              last_reason, stages_done, entry_top_holder_pct,               entry_lp_locked_pct,
-              config_version, empty_pair_streak
-            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+              last_reason, stages_done, entry_top_holder_pct, entry_lp_locked_pct,
+              config_version, empty_pair_streak, entry_quote_reserve_sol,
+              last_liquidity_usd, last_quote_reserve_sol, sample_ms
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             ON CONFLICT(position_id) DO UPDATE SET
               status=excluded.status, closed_ts=excluded.closed_ts,
               tokens_original=excluded.tokens_original,
@@ -430,7 +439,10 @@ class Ledger:
               creator_checked_ms=excluded.creator_checked_ms,
               realized_pnl_usd=excluded.realized_pnl_usd, last_reason=excluded.last_reason,
               stages_done=excluded.stages_done,
-              empty_pair_streak=excluded.empty_pair_streak
+              empty_pair_streak=excluded.empty_pair_streak,
+              last_liquidity_usd=excluded.last_liquidity_usd,
+              last_quote_reserve_sol=excluded.last_quote_reserve_sol,
+              sample_ms=excluded.sample_ms
             """,
             _position_row(pos),
         )
@@ -1159,6 +1171,15 @@ class Ledger:
         return self._db
 
 
+def _row_int(row: sqlite3.Row, name: str) -> int:
+    if name not in set(row.keys()):
+        return 0
+    value = row[name]
+    if isinstance(value, bool) or not isinstance(value, int):
+        return 0
+    return value
+
+
 def _optional_dec(row: sqlite3.Row, name: str) -> Decimal:
     names = set(row.keys())
     if name not in names:
@@ -1252,6 +1273,10 @@ def _position_row(pos: Position) -> tuple[object, ...]:
         _text(pos.entry_lp_locked_pct),
         pos.config_version,
         pos.empty_pair_streak,
+        _text(pos.entry_quote_reserve_sol),
+        _text(pos.last_liquidity_usd),
+        _text(pos.last_quote_reserve_sol),
+        pos.sample_ms,
     )
 
 
@@ -1285,4 +1310,8 @@ def _position(row: sqlite3.Row) -> Position:
         empty_pair_streak=(
             int(row["empty_pair_streak"]) if "empty_pair_streak" in set(row.keys()) else 0
         ),
+        entry_quote_reserve_sol=_optional_dec(row, "entry_quote_reserve_sol"),
+        last_liquidity_usd=_optional_dec(row, "last_liquidity_usd"),
+        last_quote_reserve_sol=_optional_dec(row, "last_quote_reserve_sol"),
+        sample_ms=_row_int(row, "sample_ms"),
     )

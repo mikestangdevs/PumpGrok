@@ -99,8 +99,19 @@ def test_packaged_thresholds_match_the_stated_gates() -> None:
     assert weights["BAY BAY"] == Decimal(0)
     assert weights["Kamello"] == Decimal(0)
     assert cfg.signal_min_calls == 30
-    assert cfg.config_version == "2026-12-06-paper-measure"
-    assert cfg.count_versions == ("2026-12-05-paper", "2026-12-06-paper-measure")
+    assert cfg.config_version == "2026-12-10-fast-rug"
+    assert cfg.count_versions == (
+        "2026-12-05-paper",
+        "2026-12-06-paper-measure",
+        "2026-12-10-fast-rug",
+    )
+    assert cfg.fast_rug_window_seconds == 180
+    assert cfg.fast_rug_poll_seconds == 5
+    assert cfg.fast_rug_liquidity_drop_pct == Decimal("0.12")
+    assert cfg.fast_rug_hard_stop_pct == Decimal("-0.12")
+    assert cfg.max_top10_holder_pct == Decimal("30")
+    assert cfg.reject_danger_risks is True
+    assert cfg.min_m5_vs_hour_multiple == Decimal("3")
     assert cfg.ledger_path.name == "paper_funnel.sqlite"
 
 

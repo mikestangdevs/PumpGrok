@@ -124,6 +124,7 @@ def mark_from(
         pair_created_at=created,
         price_change=change,
         price_native=native,
+        quote_reserve_sol=_dex_quote_sol(dex, mint),
     )
 
 
@@ -152,6 +153,17 @@ def _price_change_text(value: object) -> str:
     if not clean:
         return ""
     return json.dumps(clean, sort_keys=True, separators=(",", ":"))
+
+
+def _dex_quote_sol(payload: object, mint: str) -> Decimal | None:
+    """WSOL side of the deepest DexScreener pool. Other quote mints are ignored."""
+    best = _deepest(payload, mint)
+    if best is None:
+        return None
+    quote = _dict(best.get("quoteToken"))
+    if _text(_get(quote, "address")) != _WSOL:
+        return None
+    return _positive(parse_decimal(_get(_dict(best.get("liquidity")), "quote")))
 
 
 def _dex_metrics(

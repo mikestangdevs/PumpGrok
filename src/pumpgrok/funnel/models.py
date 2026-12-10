@@ -91,6 +91,7 @@ class Mark:
     pair_created_at: int | None = None
     price_change: str = ""
     price_native: Decimal | None = None
+    quote_reserve_sol: Decimal | None = None
 
 
 @dataclass
@@ -123,6 +124,10 @@ class Position:
     entry_lp_locked_pct: Decimal = Decimal(0)
     config_version: str = ""
     empty_pair_streak: int = 0
+    entry_quote_reserve_sol: Decimal = Decimal(0)
+    last_liquidity_usd: Decimal = Decimal(0)
+    last_quote_reserve_sol: Decimal = Decimal(0)
+    sample_ms: int = 0
 
 
 @dataclass(frozen=True)
@@ -146,12 +151,16 @@ class Trade:
 
 @dataclass(frozen=True)
 class ExitOrder:
-    """Sell ``tokens`` at ``mid_price``. stale means the mid is the last mark."""
+    """Sell ``tokens`` at ``mid_price``. stale means the mid is the last mark.
+
+    ``slippage_bps`` overrides the flat config slippage for this sell.
+    """
 
     reason: str
     tokens: Decimal
     mid_price: Decimal
     stale: bool
+    slippage_bps: int | None = None
 
 
 @dataclass

@@ -65,14 +65,22 @@ async def run_session(
     deadline = None if minutes <= 0 else start + (minutes * 60)
     await feed.start()
     seen_status = ""
+    next_full = start
     try:
         while deadline is None or clock.monotonic() < deadline:
-            stats = await run_once(feed, ledger, cfg, clock, signal)
-            _log_poll(stats)
-            seen_status = _note_status(feed, ledger, clock=clock, previous=seen_status)
+            if clock.monotonic() >= next_full:
+                stats = await run_once(feed, ledger, cfg, clock, signal)
+                _log_poll(stats)
+                seen_status = _note_status(feed, ledger, clock=clock, previous=seen_status)
+                next_full = clock.monotonic() + cfg.poll_seconds
+            else:
+                await _fast_rug_watch(feed, ledger, cfg, clock=clock)
             if deadline is not None and clock.monotonic() >= deadline:
                 break
-            await clock.sleep(cfg.poll_seconds)
+            delay = _sleep_seconds(ledger, cfg, clock, next_full)
+            if delay <= 0:
+                continue
+            await clock.sleep(delay)
     finally:
         await feed.aclose()
 
@@ -135,6 +143,51 @@ async def run_once(
         halted=halted,
         kill=kill,
     )
+
+
+def _sleep_seconds(ledger: Ledger, cfg: FunnelConfig, clock: Clock, next_full: float) -> float:
+    """Young positions sleep on the fast cadence. Never sleep past the next full poll."""
+    now_ms = int(clock.now() * 1000)
+    delay = float(cfg.poll_seconds)
+    if _has_young_position(ledger, cfg, now_ms):
+        delay = float(cfg.fast_rug_poll_seconds)
+    remaining = next_full - clock.monotonic()
+    if remaining <= 0:
+        return 0.0
+    return min(delay, remaining)
+
+
+def _has_young_position(ledger: Ledger, cfg: FunnelConfig, now_ms: int) -> bool:
+    window_ms = cfg.fast_rug_window_seconds * 1000
+    return any(now_ms - pos.opened_ms < window_ms for pos in ledger.open_positions())
+
+
+async def _fast_rug_watch(
+    feed: FunnelFeed,
+    ledger: Ledger,
+    cfg: FunnelConfig,
+    *,
+    clock: Clock,
+) -> None:
+    """Re-mark young positions between full polls. A kill switch flattens every open position."""
+    kill = kill_switch_engaged(cfg.kill_switch_file)
+    now_ms = int(clock.now() * 1000)
+    positions = ledger.open_positions()
+    if not kill:
+        window_ms = cfg.fast_rug_window_seconds * 1000
+        positions = [pos for pos in positions if now_ms - pos.opened_ms < window_ms]
+    if not positions:
+        return
+    closed = await _exit_open(
+        feed,
+        ledger,
+        cfg,
+        clock=clock,
+        positions=positions,
+        kill=kill,
+        record_measures=True,
+    )
+    log.info("fast rug watch closed=%s open=%s", closed, len(ledger.open_positions()))
 
 
 async def _exit_open(

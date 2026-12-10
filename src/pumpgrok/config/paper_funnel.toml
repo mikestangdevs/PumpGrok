@@ -4,11 +4,16 @@
 [funnel]
 ledger_path = "var/paper_funnel.sqlite"
 kill_switch_file = "var/desk/KILLSWITCH"
-config_version = "2026-12-06-paper-measure"
-# Measurement tag. Gates, sizing, and the flat 100 bps fill are unchanged.
-# Both versions count toward the 14-day clock and the 100-close tally.
-count_versions = ["2026-12-05-paper", "2026-12-06-paper-measure"]
+config_version = "2026-12-10-fast-rug"
+# Exit protection tightened. Entry gates, the ticket, and the flat 100 bps
+# fill on profit exits are unchanged. Earlier counted versions stay on the clock.
+count_versions = ["2026-12-05-paper", "2026-12-06-paper-measure", "2026-12-10-fast-rug"]
 poll_seconds = 15
+# Young positions are re-marked on this cadence for the first minutes.
+fast_rug_window_seconds = 180
+fast_rug_poll_seconds = 5
+# A prior sample older than this is a blind gap. The fill uses the observed print.
+fast_rug_fresh_ms = 15000
 max_evaluations_per_poll = 3
 reevaluate_seconds = 600
 request_timeout_seconds = "12"
@@ -83,6 +88,15 @@ trail_activate_gain_pct = "0.20"
 trail_drawdown_pct = "0.30"
 trail_remainder_fraction = "0.20"
 liquidity_drop_pct = "0.30"
+# First minutes, before the trail arms. The rules above still apply after the window.
+fast_rug_liquidity_drop_pct = "0.12"
+fast_rug_hard_stop_pct = "-0.12"
+# Drop versus the previous fresh sample. Price velocity is early-window only.
+liquidity_velocity_pct = "0.20"
+liquidity_velocity_window_ms = 120000
+price_velocity_pct = "0.10"
+# Quote-reserve drain versus the reserve captured at entry. Not an entry gate.
+quote_drain_pct = "0.20"
 max_hold_seconds = 21600
 # A peak at or above trail_activate_gain_pct skips the 6h timer. That is the "dead money" rule.
 # Any drop in the creator's share is a dev sell. 25% held at any later check aborts.
