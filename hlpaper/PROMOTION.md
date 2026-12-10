@@ -8,8 +8,9 @@ Hyperliquid's terms likely exclude US persons. A live step, if one is ever
 proposed, needs a separate eligibility and legal review. That review is not
 this file, and this process cannot perform it.
 
-Each of 3x, 5x, and 10x has its own equity and its own section. A pass on
-one variant is not a pass on the others.
+Each of 3x and 10x has its own equity and its own section. The old 5x book
+matched 3x under risk-based sizing, so it is no longer started. Its rows stay
+in the ledger. A pass on one variant is not a pass on the others.
 
 ## Checks
 

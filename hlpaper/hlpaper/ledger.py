@@ -31,7 +31,10 @@ CREATE TABLE IF NOT EXISTS decisions (
   atr TEXT NOT NULL,
   range_pos TEXT NOT NULL,
   reasons TEXT NOT NULL,
-  event_tag TEXT NOT NULL
+  event_tag TEXT NOT NULL,
+  trend_1h TEXT NOT NULL,
+  trend_4h TEXT NOT NULL,
+  agree_4h INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS variant_actions (
   id INTEGER PRIMARY KEY,
@@ -293,11 +296,20 @@ _LEVEL_FEATURE_ADDS = (
 )
 
 
+_DECISION_ADDS = (
+    ("event_tag", "TEXT NOT NULL DEFAULT ''"),
+    ("trend_1h", "TEXT NOT NULL DEFAULT ''"),
+    ("trend_4h", "TEXT NOT NULL DEFAULT ''"),
+    ("agree_4h", "INTEGER NOT NULL DEFAULT 0"),
+)
+
+
 def _migrate_decisions(conn: sqlite3.Connection) -> None:
-    """Old ledgers recorded filter rows before event_tag existed."""
+    """Old ledgers predate event_tag and the 1h/4h regime columns."""
     have = {str(row[1]) for row in conn.execute("PRAGMA table_info(decisions)")}
-    if "event_tag" not in have:
-        conn.execute("ALTER TABLE decisions ADD COLUMN event_tag TEXT NOT NULL DEFAULT ''")
+    for name, decl in _DECISION_ADDS:
+        if name not in have:
+            conn.execute(f"ALTER TABLE decisions ADD COLUMN {name} {decl}")
 
 
 def _migrate_level_features(conn: sqlite3.Connection) -> None:
@@ -358,8 +370,8 @@ class Ledger:
             INSERT INTO decisions (
               ts, ts_ms, config_version, config_hash, coin, trend, entry_bias,
               quiet, crowded, extended, liq_freeze, funding, open_interest,
-              mark, atr, range_pos, reasons, event_tag
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              mark, atr, range_pos, reasons, event_tag, trend_1h, trend_4h, agree_4h
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             values,
         )

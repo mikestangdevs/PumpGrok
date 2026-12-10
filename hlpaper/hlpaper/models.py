@@ -69,6 +69,7 @@ class Assessment:
     range_pos: Decimal | None
     reasons: tuple[str, ...]
     event_tag: str = ""
+    macro_gate: str = ""
 
 
 @dataclass
@@ -112,6 +113,9 @@ class Book:
     stop_multiple: Decimal | None = None
     trail: bool = False
     confirm_4h: bool = False
+    trail_multiple: Decimal | None = None
+    trail_arm: Decimal = Decimal(0)
+    entries_enabled: bool = True
 
     def variant_key(self) -> int:
         """Ledger id. Baseline books keep the leverage integer."""

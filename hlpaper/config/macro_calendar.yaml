@@ -1,82 +1,344 @@
-# CPI and FOMC gate entries. NFP is logged only.
-# Clocks, applied in code from the tag: CPI and NFP 08:30 America/New_York,
-# FOMC statement 14:00 America/New_York on the decision day (second meeting day).
+# High-impact US releases gate entries. Lower-impact ones are logged only.
+# Clocks are America/New_York and applied in code from the tag, unless a row
+# sets time. Windows: CPI PPI PCE RETAIL GDP 60/60, FOMC 60/90 (statement plus
+# press conference), NFP 60/60 log, CLAIMS and MINUTES 30/30 log, SPEECH 15/30 log.
 #
-# Checked 2026-12-05. Seed dates matched these pages; nothing was moved.
-# CPI: https://www.bls.gov/schedule/news_release/cpi.htm
-# NFP (Employment Situation): https://www.bls.gov/schedule/news_release/empsit.htm
-#   BLS selected-release pages state that listed times are Eastern Time:
-#   https://www.bls.gov/schedule/2026/home.htm
-# FOMC dates: https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm
-#   Statement clock: 2 p.m. Eastern Time on the second day,
-#   https://www.federalreserve.gov/newsevents/pressreleases/monetary20240809a.htm
-# 2027 FOMC dates are tentative until the Fed confirms each one at the prior meeting.
-# October 26-27 2027 is a monetary policy strategy meeting, not a statement day,
-# so it is not listed.
+# Offline source of truth. scripts/refresh_macro_calendar.py rewrites a tag
+# only when that official feed parses. A failed fetch leaves this file as-is.
+# MarketWatch is not a source.
+#
+# CPI PPI NFP: BLS schedule pages (08:30 ET).
+#   https://www.bls.gov/schedule/news_release/cpi.htm
+#   https://www.bls.gov/schedule/news_release/ppi.htm
+#   https://www.bls.gov/schedule/news_release/empsit.htm
+# PCE and GDP: BEA Personal Income and Outlays, and GDP estimates (08:30 ET).
+#   https://www.bea.gov/news/schedule
+#   https://www.bea.gov/news/schedule/next-year
+# Retail: Census advance monthly retail sales (08:30 ET).
+#   https://www.census.gov/retail/release_schedule.html
+# FOMC rate decision: second day, 14:00 ET.
+#   https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm
+#   2027 dates are tentative until the Fed confirms each one.
+#   October 26-27 2027 is a strategy meeting, not a statement day.
+# FOMC minutes: 14:00 ET. 2026-12-30 is in
+#   https://www.federalreserve.gov/json/calendar.json
+#   Later minutes are decision day plus 21 days, the Fed's three-week rule,
+#   until calendar.json lists that release.
+# Claims: Thursday 08:30 ET, or the Wednesday DOL lists when Thursday is a holiday.
+#   https://oui.doleta.gov/unemploy/claims_arch.asp
+# Speeches: Board calendar JSON, log only. Time is America/New_York.
 events:
   - tag: FOMC
     date: "2026-12-09"
-  - tag: CPI
+  - tag: CLAIMS
     date: "2026-12-10"
   - tag: CPI
-    date: "2027-01-13"
-  - tag: FOMC
-    date: "2027-01-27"
+    date: "2026-12-10"
+  - tag: SPEECH
+    date: "2026-12-11"
+    time: "14:00"
+    note: "Waller discussion, Atlantic Council"
+  - tag: SPEECH
+    date: "2026-12-11"
+    time: "14:15"
+    note: "Cook, NYABE"
+  - tag: PPI
+    date: "2026-12-15"
+  - tag: RETAIL
+    date: "2026-12-16"
+  - tag: CLAIMS
+    date: "2026-12-17"
+  - tag: GDP
+    date: "2026-12-23"
+  - tag: PCE
+    date: "2026-12-23"
+  - tag: CLAIMS
+    date: "2026-12-24"
+  - tag: MINUTES
+    date: "2026-12-30"
+    time: "14:00"
+  - tag: CLAIMS
+    date: "2026-12-31"
+  - tag: CLAIMS
+    date: "2027-01-07"
   - tag: NFP
     date: "2027-01-08"
+  - tag: CPI
+    date: "2027-01-13"
+  - tag: CLAIMS
+    date: "2027-01-14"
+  - tag: PPI
+    date: "2027-01-14"
+  - tag: RETAIL
+    date: "2027-01-15"
+  - tag: CLAIMS
+    date: "2027-01-21"
+  - tag: FOMC
+    date: "2027-01-27"
+  - tag: CLAIMS
+    date: "2027-01-28"
+  - tag: GDP
+    date: "2027-01-28"
+  - tag: PCE
+    date: "2027-01-28"
+  - tag: CLAIMS
+    date: "2027-02-04"
   - tag: NFP
     date: "2027-02-05"
+  - tag: CLAIMS
+    date: "2027-02-11"
   - tag: CPI
     date: "2027-02-11"
+  - tag: PPI
+    date: "2027-02-12"
+  - tag: RETAIL
+    date: "2027-02-17"
+  - tag: MINUTES
+    date: "2027-02-17"
+    time: "14:00"
+  - tag: CLAIMS
+    date: "2027-02-18"
+  - tag: CLAIMS
+    date: "2027-02-25"
+  - tag: GDP
+    date: "2027-02-25"
+  - tag: PCE
+    date: "2027-02-25"
+  - tag: CLAIMS
+    date: "2027-03-04"
   - tag: NFP
     date: "2027-03-05"
   - tag: CPI
     date: "2027-03-10"
+  - tag: CLAIMS
+    date: "2027-03-11"
+  - tag: PPI
+    date: "2027-03-12"
+  - tag: RETAIL
+    date: "2027-03-16"
   - tag: FOMC
     date: "2027-03-17"
+  - tag: CLAIMS
+    date: "2027-03-18"
+  - tag: CLAIMS
+    date: "2027-03-25"
+  - tag: GDP
+    date: "2027-03-31"
+  - tag: PCE
+    date: "2027-03-31"
+  - tag: CLAIMS
+    date: "2027-04-01"
   - tag: NFP
     date: "2027-04-02"
+  - tag: MINUTES
+    date: "2027-04-07"
+    time: "14:00"
+  - tag: CLAIMS
+    date: "2027-04-08"
   - tag: CPI
     date: "2027-04-13"
+  - tag: PPI
+    date: "2027-04-14"
+  - tag: CLAIMS
+    date: "2027-04-15"
+  - tag: RETAIL
+    date: "2027-04-16"
+  - tag: CLAIMS
+    date: "2027-04-22"
   - tag: FOMC
     date: "2027-04-28"
+  - tag: CLAIMS
+    date: "2027-04-29"
+  - tag: GDP
+    date: "2027-04-29"
+  - tag: PCE
+    date: "2027-04-29"
+  - tag: CLAIMS
+    date: "2027-05-06"
   - tag: NFP
     date: "2027-05-07"
   - tag: CPI
     date: "2027-05-12"
+  - tag: CLAIMS
+    date: "2027-05-13"
+  - tag: PPI
+    date: "2027-05-13"
+  - tag: RETAIL
+    date: "2027-05-14"
+  - tag: MINUTES
+    date: "2027-05-19"
+    time: "14:00"
+  - tag: CLAIMS
+    date: "2027-05-20"
+  - tag: CLAIMS
+    date: "2027-05-27"
+  - tag: GDP
+    date: "2027-05-27"
+  - tag: PCE
+    date: "2027-05-27"
+  - tag: CLAIMS
+    date: "2027-06-03"
   - tag: NFP
     date: "2027-06-04"
   - tag: FOMC
     date: "2027-06-09"
+  - tag: CLAIMS
+    date: "2027-06-10"
   - tag: CPI
     date: "2027-06-10"
+  - tag: PPI
+    date: "2027-06-11"
+  - tag: RETAIL
+    date: "2027-06-16"
+  - tag: CLAIMS
+    date: "2027-06-17"
+  - tag: CLAIMS
+    date: "2027-06-24"
+  - tag: GDP
+    date: "2027-06-25"
+  - tag: PCE
+    date: "2027-06-25"
+  - tag: MINUTES
+    date: "2027-06-30"
+    time: "14:00"
+  - tag: CLAIMS
+    date: "2027-07-01"
   - tag: NFP
     date: "2027-07-02"
+  - tag: CLAIMS
+    date: "2027-07-08"
   - tag: CPI
     date: "2027-07-14"
+  - tag: CLAIMS
+    date: "2027-07-15"
+  - tag: PPI
+    date: "2027-07-15"
+  - tag: RETAIL
+    date: "2027-07-16"
+  - tag: CLAIMS
+    date: "2027-07-22"
   - tag: FOMC
     date: "2027-07-28"
+  - tag: CLAIMS
+    date: "2027-07-29"
+  - tag: GDP
+    date: "2027-07-29"
+  - tag: PCE
+    date: "2027-07-29"
+  - tag: CLAIMS
+    date: "2027-08-05"
   - tag: NFP
     date: "2027-08-06"
+  - tag: PPI
+    date: "2027-08-10"
   - tag: CPI
     date: "2027-08-11"
+  - tag: CLAIMS
+    date: "2027-08-12"
+  - tag: RETAIL
+    date: "2027-08-16"
+  - tag: MINUTES
+    date: "2027-08-18"
+    time: "14:00"
+  - tag: CLAIMS
+    date: "2027-08-19"
+  - tag: GDP
+    date: "2027-08-25"
+  - tag: PCE
+    date: "2027-08-25"
+  - tag: CLAIMS
+    date: "2027-08-26"
+  - tag: CLAIMS
+    date: "2027-09-02"
   - tag: NFP
     date: "2027-09-03"
+  - tag: CLAIMS
+    date: "2027-09-09"
+  - tag: PPI
+    date: "2027-09-10"
   - tag: CPI
     date: "2027-09-14"
   - tag: FOMC
     date: "2027-09-15"
+  - tag: CLAIMS
+    date: "2027-09-16"
+  - tag: RETAIL
+    date: "2027-09-16"
+  - tag: CLAIMS
+    date: "2027-09-23"
+  - tag: CLAIMS
+    date: "2027-09-30"
+  - tag: GDP
+    date: "2027-09-30"
+  - tag: PCE
+    date: "2027-09-30"
+  - tag: MINUTES
+    date: "2027-10-06"
+    time: "14:00"
+  - tag: CLAIMS
+    date: "2027-10-07"
   - tag: NFP
     date: "2027-10-08"
+  - tag: CLAIMS
+    date: "2027-10-14"
   - tag: CPI
     date: "2027-10-14"
+  - tag: PPI
+    date: "2027-10-15"
+  - tag: RETAIL
+    date: "2027-10-15"
+  - tag: CLAIMS
+    date: "2027-10-21"
+  - tag: CLAIMS
+    date: "2027-10-28"
+  - tag: GDP
+    date: "2027-10-28"
+  - tag: PCE
+    date: "2027-10-28"
+  - tag: CLAIMS
+    date: "2027-11-04"
   - tag: NFP
     date: "2027-11-05"
+  - tag: CLAIMS
+    date: "2027-11-10"
   - tag: CPI
     date: "2027-11-10"
+  - tag: PPI
+    date: "2027-11-12"
+  - tag: RETAIL
+    date: "2027-11-16"
   - tag: FOMC
     date: "2027-11-17"
+  - tag: CLAIMS
+    date: "2027-11-18"
+  - tag: CLAIMS
+    date: "2027-11-24"
+  - tag: GDP
+    date: "2027-11-24"
+  - tag: PCE
+    date: "2027-11-24"
+  - tag: CLAIMS
+    date: "2027-12-02"
   - tag: NFP
     date: "2027-12-03"
+  - tag: MINUTES
+    date: "2027-12-08"
+    time: "14:00"
+  - tag: CLAIMS
+    date: "2027-12-09"
   - tag: CPI
     date: "2027-12-10"
+  - tag: PPI
+    date: "2027-12-15"
+  - tag: RETAIL
+    date: "2027-12-15"
+  - tag: CLAIMS
+    date: "2027-12-16"
+  - tag: GDP
+    date: "2027-12-22"
+  - tag: PCE
+    date: "2027-12-22"
+  - tag: CLAIMS
+    date: "2027-12-23"
+  - tag: CLAIMS
+    date: "2027-12-30"

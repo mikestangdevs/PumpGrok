@@ -60,6 +60,11 @@ class Settings:
     fee_source: str
     risk_per_trade: Decimal
     max_open_positions: int
+    max_per_side: int
+    max_hold_hours: int
+    replace_flat: bool
+    trail_atr_multiple: Decimal
+    trail_arm_atr: Decimal
     daily_loss_halt_pct: Decimal
     atr_period: int
     stop_atr_multiple: Decimal
@@ -98,7 +103,11 @@ class Settings:
     macro_events: tuple[MacroEvent, ...]
     wide_stop_atr: Decimal
     wide_leverage: int
+    wide_trail_atr: Decimal
+    wide_trail_arm: Decimal
     confirm_leverage: int
+    confirm_trail_atr: Decimal
+    confirm_trail_arm: Decimal
 
 
 def load_settings(path: Path) -> Settings:
@@ -174,6 +183,11 @@ def _build(
         fee_source=str(fees["source"]),
         risk_per_trade=d(risk["risk_per_trade"]),
         max_open_positions=int(str(risk["max_open_positions"])),
+        max_per_side=int(str(risk["max_per_side"])),
+        max_hold_hours=int(str(risk["max_hold_hours"])),
+        replace_flat=bool(risk["replace_flat"]),
+        trail_atr_multiple=d(risk["trail_atr_multiple"]),
+        trail_arm_atr=d(risk["trail_arm_atr"]),
         daily_loss_halt_pct=d(risk["daily_loss_halt_pct"]),
         atr_period=int(str(risk["atr_period"])),
         stop_atr_multiple=d(risk["stop_atr_multiple"]),
@@ -212,7 +226,11 @@ def _build(
         macro_events=events,
         wide_stop_atr=d(research["wide_stop_atr_multiple"]),
         wide_leverage=int(str(research["wide_leverage"])),
+        wide_trail_atr=d(research["wide_trail_atr_multiple"]),
+        wide_trail_arm=d(research["wide_trail_arm_atr"]),
         confirm_leverage=int(str(research["confirm_leverage"])),
+        confirm_trail_atr=d(research["confirm_trail_atr_multiple"]),
+        confirm_trail_arm=d(research["confirm_trail_arm_atr"]),
     )
 
 
@@ -291,6 +309,14 @@ def _validate(cfg: Settings) -> None:
         raise ValueError("risk_per_trade must be in (0, 1)")
     if cfg.max_open_positions < 1:
         raise ValueError("max_open_positions must be at least 1")
+    if cfg.max_per_side < 0:
+        raise ValueError("max_per_side must be >= 0")
+    if cfg.max_hold_hours < 0:
+        raise ValueError("max_hold_hours must be >= 0")
+    if min(cfg.trail_atr_multiple, cfg.wide_trail_atr, cfg.confirm_trail_atr) <= 0:
+        raise ValueError("trail ATR multiples must be positive")
+    if min(cfg.trail_arm_atr, cfg.wide_trail_arm, cfg.confirm_trail_arm) < 0:
+        raise ValueError("trail arm must be >= 0")
     if cfg.liq_distance_multiple < 1:
         raise ValueError("liq_distance_multiple must be at least 1")
     if cfg.ema_fast < 2 or cfg.ema_slow <= cfg.ema_fast:

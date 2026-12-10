@@ -6,6 +6,7 @@ from decimal import Decimal
 
 from hlpaper.filters import assess, crowded_side
 from hlpaper.funding import funding_payment
+from hlpaper.indicators import closed_candles, trend_bias
 from hlpaper.models import Candle, Plan
 from hlpaper.parse import parse_candles
 from hlpaper.portfolio import fresh_book, open_position, settle_close, update_halt
@@ -40,6 +41,29 @@ def test_extreme_funding_blocks_the_crowded_side_until_oi_falls() -> None:
         Decimal("0.03"),
     )
     assert falling == ""
+
+
+def test_closed_bar_trend_ignores_a_one_minute_flip() -> None:
+    candles = parse_candles(candle_rows(end="100", step="1"))
+    assert trend_bias([candle.close for candle in candles], 20, 50) == "flat"
+    last = candles[-1]
+    spike = Candle(
+        t=last.t + 3_600_000,
+        open=Decimal(1),
+        high=Decimal(1),
+        low=Decimal(1),
+        close=Decimal(1),
+        volume=Decimal(1),
+    )
+    series = candles + [spike]
+    now_ms = spike.t + 60_000
+    closed = closed_candles(series, now_ms, 3_600_000)
+    assert trend_bias([candle.close for candle in closed], 20, 50) == "flat"
+    assert trend_bias([candle.close for candle in series], 20, 50) == "short"
+    cfg = settings(quiet_volume_ratio=Decimal(0), range_block_fraction=Decimal(0))
+    view = assess(series, Decimal(0), Decimal(1), Decimal(1), False, cfg, now_ms=now_ms)
+    assert view.trend == "flat"
+    assert view.entry == "flat"
 
 
 def test_quiet_and_range_show_up_in_reasons() -> None:
