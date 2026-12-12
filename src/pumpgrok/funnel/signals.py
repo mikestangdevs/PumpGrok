@@ -52,6 +52,16 @@ class SignalSource:
         """Hand the session the calls received since the last drain."""
         return ()
 
+    def caller_count(self, mint: str) -> int:
+        """How many distinct configured callers have named this mint."""
+        del mint
+        return 0
+
+    def caller_names(self, mint: str) -> tuple[str, ...]:
+        """Caller labels for this mint. Empty when nothing has been noted."""
+        del mint
+        return ()
+
 
 class NullSignal(SignalSource):
     """No callers and no queued calls."""
@@ -78,6 +88,12 @@ class ConfigSignal(SignalSource):
     def weight(self, mint: str) -> Decimal:
         per_caller = self._by_mint.get(mint, {})
         return sum(per_caller.values(), start=Decimal(0))
+
+    def caller_count(self, mint: str) -> int:
+        return len(self._by_mint.get(mint, {}))
+
+    def caller_names(self, mint: str) -> tuple[str, ...]:
+        return tuple(sorted(self._by_mint.get(mint, {})))
 
     def take_calls(self) -> tuple[ExternalCall, ...]:
         pending = tuple(self._pending)

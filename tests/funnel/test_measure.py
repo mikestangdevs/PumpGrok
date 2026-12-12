@@ -165,12 +165,32 @@ def _decision_rows(path: Path) -> tuple[list[tuple[object, ...]], list[tuple[obj
     ).fetchall()
     trades = connection.execute(
         """
-        SELECT side, fill_price, token_amount, pnl_usd, reason, slippage_usd
-        FROM trades ORDER BY side, epoch_ms
+        SELECT side, fill_price, token_amount, pnl_usd, reason, slippage_usd, position_id
+        FROM trades ORDER BY side, epoch_ms, position_id
         """
     ).fetchall()
     connection.close()
     return positions, trades
+
+
+def _marked(path: Path, position_id: str) -> int:
+    connection = sqlite3.connect(path)
+    row = connection.execute(
+        "SELECT COUNT(*) FROM position_marks WHERE position_id = ?",
+        (position_id,),
+    ).fetchone()
+    connection.close()
+    return int(row[0]) if row is not None else 0
+
+
+def _shadowed(path: Path, position_id: str) -> int:
+    connection = sqlite3.connect(path)
+    row = connection.execute(
+        "SELECT COUNT(*) FROM shadow_exits WHERE position_id = ?",
+        (position_id,),
+    ).fetchone()
+    connection.close()
+    return int(row[0]) if row is not None else 0
 
 
 def _count(path: Path, table: str) -> int:
@@ -386,12 +406,12 @@ async def test_decisions_match_with_instrumentation_on_and_off(tmp_path: Path) -
     assert positions[0][0] == "closed"
     assert positions[0][4] == "hard_stop"
     assert Decimal(str(positions[0][2])) == Decimal(recorded["entry_mid"]) * Decimal("1.01")
-    sells = [row for row in trades if row[0] == "sell"]
+    sells = [row for row in trades if row[0] == "sell" and row[6] == "p000001"]
     assert len(sells) == 1
     assert Decimal(str(sells[0][1])) == Decimal(recorded["exit_mid"]) * Decimal("0.99")
     assert sells[0][4] == "hard_stop"
-    assert _count(on_path, "position_marks") == 1
-    assert _count(on_path, "shadow_exits") == 1
+    assert _marked(on_path, "p000001") == 1
+    assert _shadowed(on_path, "p000001") == 1
     assert _count(off_path, "position_marks") == 0
     assert _count(off_path, "shadow_exits") == 0
 
@@ -699,5 +719,6 @@ async def test_an_open_position_from_the_prior_version_still_uses_a_slot(tmp_pat
     finally:
         ledger.close()
     assert stats.opened == 0
-    assert [pos.position_id for pos in still_open] == ["p000001"]
-    assert still_open[0].config_version == "2026-12-05-paper"
+    baseline = [pos for pos in still_open if pos.config_version == "2026-12-05-paper"]
+    assert [pos.position_id for pos in baseline] == ["p000001"]
+    assert baseline[0].config_version == "2026-12-05-paper"

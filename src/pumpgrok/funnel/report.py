@@ -18,6 +18,7 @@ from pumpgrok.funnel.lab import (
 )
 from pumpgrok.funnel.ledger import Ledger
 from pumpgrok.funnel.models import Position
+from pumpgrok.funnel.promotion_bar import sleeve_report
 
 __all__ = ["render_report"]
 
@@ -89,6 +90,7 @@ def render_report(cfg: FunnelConfig, *, day: str | None = None) -> str:
         f"({cfg.fee_bps_per_side * 2} bps round trip) "
         f"plus {cfg.slippage_bps} bps slippage each side"
     )
+    lines.extend(sleeve_report(cfg))
     return "\n".join(lines) + "\n"
 
 

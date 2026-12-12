@@ -160,6 +160,58 @@ weight_per_wallet = "0.05"
 max_weight = "0.2"
 addresses = []
 
-# Closed questions only. Off means the session does not call a judge and does not size on one.
+# Closed questions only. enabled stays false: the shadow path logs and never sizes.
+# deepseek_base_url is the OpenAI-compatible gateway on dgx02 (no key in the URL).
+# provider auto tries that gateway, then the xAI chat endpoint when
+# PUMPGROK_GROK__API_KEY is set. A miss is logged and the funnel keeps going.
+# Telegram user-session listening (optional, never fatal) needs:
+#   PUMPGROK_TELEGRAM_API_ID
+#   PUMPGROK_TELEGRAM_API_HASH
+#   PUMPGROK_TELEGRAM_SESSION
+#   PUMPGROK_TELEGRAM_CHATS   optional Name=chat pairs for the five callers
+# Grok x_search on S4 finalists is not sent. It needs PUMPGROK_GROK__API_KEY
+# and the sleeve flag below. Do not put a key in this file.
 [judge]
 enabled = false
+shadow = true
+provider = "auto"
+deepseek_base_url = "http://10.20.10.19:8000/v1"
+
+# Additive books on the same ledger. S0 is funnel.config_version plus [exits].
+# Do not retune the five entry gates or the [exits] ladder for S0.
+# Each sleeve has its own config_version, daily halt, and paper bankroll.
+[sleeves.s1]
+enabled = true
+config_version = "2026-12-12-s1-exits-v2"
+entry = "immediate"
+exits = "s1"
+
+[sleeves.s2]
+enabled = true
+config_version = "2026-12-12-s2-pullback-entry"
+entry = "pullback"
+exits = "s1"
+pullback_min = "0.25"
+pullback_max = "0.40"
+pullback_window_seconds = 3600
+
+[sleeves.s3]
+enabled = true
+config_version = "2026-12-12-s3-ct-shadow"
+entry = "shadow"
+exits = "none"
+
+# Phase 2. Off until S3 has about two weeks of calibrated judge notes.
+[sleeves.s4]
+enabled = false
+config_version = "2026-12-12-s4-ct-gated"
+entry = "ct_gated"
+exits = "s1"
+judge_take_cutoff = "0.55"
+ct_breadth_min = 2
+
+[sleeves.s5]
+enabled = false
+config_version = "2026-12-12-s5-smart-wallet"
+entry = "smart_tiebreak"
+exits = "s1"
