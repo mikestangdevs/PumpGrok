@@ -1,0 +1,52 @@
+{
+  "task_id": "s1-replay-cli",
+  "bot": "bot-00-chief",
+  "branch": "cursor/bot-00-chief-s1-replay-cli-7798",
+  "approved_by": "human:pending-review",
+  "purpose": "Point the S1 replay script at run_replay so the default count is the current config version and --include-legacy is optional.",
+  "commands": [
+    {
+      "cmd": "uv run ruff check .",
+      "exit_code": 0,
+      "id": "ruff-check"
+    },
+    {
+      "cmd": "uv run ruff format --check .",
+      "exit_code": 0,
+      "id": "ruff-format"
+    },
+    {
+      "cmd": "uv run pytest -q tests/funnel/ tests/quant/",
+      "exit_code": 0,
+      "id": "funnel-quant"
+    },
+    {
+      "cmd": "uv run python scripts/replay_s1_exits.py --help",
+      "exit_code": 0,
+      "id": "help",
+      "output_tail": "--include-legacy  Count cfg.count_versions. The default counts only cfg.config_version."
+    }
+  ],
+  "claims": [
+    {
+      "claim": "ruff check passes",
+      "evidence_command_index": 0
+    },
+    {
+      "claim": "ruff format check passes",
+      "evidence_command_index": 1
+    },
+    {
+      "claim": "funnel and quant pytest suites exit 0 with the replay script shim",
+      "evidence_command_index": 2
+    },
+    {
+      "claim": "the replay script help command exits 0",
+      "evidence_command_index": 3
+    }
+  ],
+  "unverified": [
+    "No historical Spark DB replay was executed against a live paper_funnel.sqlite blotter.",
+    "make test (coverage floor) and make audit were not run."
+  ]
+}
