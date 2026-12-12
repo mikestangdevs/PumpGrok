@@ -63,6 +63,22 @@ def test_flat_replacement_beats_rotating_a_winner() -> None:
     assert chosen == ("XRP", "replace")
 
 
+def test_same_side_replace_can_be_blocked() -> None:
+    positions = {"XRP": _pos("XRP", -1, 0), "HYPE": _pos("HYPE", -1, 5_000)}
+    trends = {"XRP": "flat", "HYPE": "flat"}
+    kwargs = {
+        "max_open": 2,
+        "max_per_side": 1,
+        "max_hold_ms": HOLD,
+        "replace_flat": True,
+    }
+    assert choose_release(positions, trends, HOLD, -1, **kwargs) == ("XRP", "replace")
+    blocked = choose_release(positions, trends, HOLD, -1, allow_same_side_replace=False, **kwargs)
+    assert blocked is None
+    flipped = choose_release(positions, trends, HOLD, 1, allow_same_side_replace=False, **kwargs)
+    assert flipped == ("XRP", "replace")
+
+
 def test_rotate_frees_the_oldest_same_side_book_after_max_hold() -> None:
     positions = {"XRP": _pos("XRP", 1, 0), "HYPE": _pos("HYPE", 1, 5_000)}
     trends = {"XRP": "long", "HYPE": "long"}

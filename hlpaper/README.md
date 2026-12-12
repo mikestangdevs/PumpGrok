@@ -33,9 +33,10 @@ validator-operated perps.
 
 https://hyperliquid.gitbook.io/hyperliquid-docs/trading/fees
 
-No volume tier, staking discount, or referral discount is applied. Fills take
-liquidity, so the maker schedule is not used. The rate is config
-(`fees.taker_rate`) and the ledger stamps the config version on every row.
+No volume tier, staking discount, or referral discount is applied. Signal-book
+fills take liquidity. `maker_3x` rests at the touch and pays `fees.maker_rate`
+(0.00015) only when a later price trades through that limit. Stops still pay
+the taker rate. The ledger stamps the config version on every row.
 
 ## Universe
 
@@ -44,7 +45,7 @@ were listed. The process re-reads meta every cycle and skips any name that
 disappears, with a log line. Tape backfill and whale features follow this
 list.
 
-| Name | Tier-0 max leverage | 3x | 10x |
+| Name | Tier-0 max leverage | 3x | 10x (retired) |
 | --- | --- | --- | --- |
 | BTC | 40 | yes | yes |
 | ETH | 25 | yes | yes |
@@ -60,10 +61,11 @@ list.
 | PUMP | 10 | yes | yes |
 
 HYPE is margin table 52: 10x from 0 notional, 5x from 20,000,000. XRP is
-margin table 53: 20x from 0, 10x from 40,000,000. At paper size the 3x and
-10x books clear tier 0 for both. A 10x HYPE order is skipped if its
-notional reaches the 20,000,000 tier. The 5x book is not started: under
-risk-based sizing it duplicated 3x. Old 5x rows stay in the ledger.
+margin table 53: 20x from 0, 10x from 40,000,000. At paper size the 3x book
+clears tier 0. The 5x and 10x books are not started. 5x duplicated 3x under
+risk-based sizing, and 10x is replaced by the dollar-neutral `xsmom` book.
+Open 5x or 10x rows stay in the ledger and keep being managed until they close.
+`hlpaper report` labels those sections retired.
 
 Margin table ids below 50 are a single tier whose max leverage is the id
 (WIF 5, PENGU 5, POPCAT 3 on that date). Ids 50 and above come from
@@ -74,7 +76,7 @@ Leverage is not silently lowered.
 ## Strategy
 
 This is a starting idea. It is config-driven and unproven. Defaults live in
-`config/default.yaml` (`config_version: 2026-12-10.1`). Bump
+`config/default.yaml` (`config_version: 2026-12-11.1`). Bump
 `config_version` when the numbers change. If the file bytes change under the
 same version, the process logs a warning.
 
@@ -105,16 +107,16 @@ crosses its liquidation price, when isolated margin is inside maintenance,
 or when the regime flips to the opposite side. A flat regime holds. QUIET,
 crowding, and the range filter do not force an exit.
 
-## Two paper books
+## Paper books
 
-`leverage_variants` defaults to 3 and 10. Each variant has its own cash,
+`leverage_variants` is 3. The retired 10x book is not in that list. Each variant has its own cash,
 positions, halt, and report section. They start at 10,000 paper USD each.
 Risk per trade is 1 percent of that variant's equity. Size is
 `risk_usd / stop_distance`, with the stop at 1.5 times the 14-bar Wilder ATR.
 The quantity is rounded down to `szDecimals`. Leverage changes margin and the
 liquidation price. It does not change the quantity, so a 5x book repeated 3x
-and is not run. A book that still has an open 5x position keeps managing it
-and does not take a new trade. `hlpaper report` labels that section retired.
+and is not run. A book that still has an open 5x or 10x position keeps managing
+it and does not take a new trade. `hlpaper report` labels that section retired.
 
 The liquidation price must be at least 2 times as far from the fill as the
 stop is. A variant that cannot meet that, or whose leverage is above the
@@ -137,11 +139,27 @@ USD). The liquidation price is computed once from the fill and the initial
 isolated margin. It is not recomputed from later marks, so the displayed
 price does not drift. The 2x stop-distance skip uses that same entry price.
 
-## Two extra paper books
+## Research books
 
-`wide` and `4h` sit beside the 3x and 10x books. They do not change those
-books' filters. Both use 3x margin, 1 percent risk, and their own report
-section.
+`wide`, `4h`, `xsmom`, and `maker_3x` sit beside the 3x book. They do not change
+that book's filters. `wide`, `4h`, and `maker_3x` use 3x margin and 1 percent
+risk. Each has its own report section and its own 10,000 paper USD.
+
+`xsmom` is dollar-neutral cross-sectional momentum. On each closed rebalance
+bar (default 4h) it ranks the twelve-coin universe by trailing closed-bar
+return (default 7 days; a shorter tape is used when it still has `min_bars`).
+It buys the top K and shorts the bottom K in equal notional. Macro blackouts
+and the liquidation freeze skip that rebalance. Fills walk the L2 book at the
+taker rate, and funding still accrues hourly. `hlpaper report` and `status`
+print the combined cross-book net dollar exposure so stacked books are visible.
+
+`maker_3x` is the same 3x signal with two changes. It does not replace an open
+position with a new signal on the same side (`allow_same_side_replace: false`).
+Entries rest at the touch (bid for a long, ask for a short) and count a maker
+fill only when a later observed price trades strictly through the limit. After
+`timeout_cycles` (default 3) the order cancels or crosses the book as a taker,
+per `timeout_action`. Stops and other exits stay taker walks. The report counts
+maker entries, taker entries, and the fee saved versus the taker rate.
 
 `wide` places the initial stop at 2.75 ATR and trails it at 2.75 ATR.
 
@@ -149,7 +167,7 @@ section.
 trend points the same way. A flat or unready 4h trend skips that book. It
 trails at 1.5 ATR.
 
-Every book trails, and the trail only tightens. Baseline books and `4h` use
+Signal books trail, and the trail only tightens. `xsmom` holds until the next rebalance or a liquidation. Baseline books and `4h` use
 1.5 ATR. The trail arms after 1 ATR of favorable movement, so a fresh trade
 is not ratcheted by the first tick. `wide` arms on the same 1 ATR rule and
 keeps the wider 2.75 ATR distance.
@@ -242,7 +260,7 @@ ATR stop past the nearest level instead of onto it, and resizes the trade so
 risk stays 1 percent. `block_into_level` skips an entry that is already within
 `into_level_atr` of a level in front of the trade. Either flag changes orders,
 The loader refuses either flag while `config_version` is `2026-12-05.1`.
-This file is `2026-12-10.1`. Both flags stay off.
+This file is `2026-12-11.1`. Both flags stay off.
 
 Timeframes from `candleSnapshot`: 1m, 5m, 15m, 30m, 1h, 4h, 1d, 1w. The 1h
 series is the one the regime filter already fetches. The others are cached.
@@ -321,7 +339,14 @@ python -m hlpaper report
 python -m hlpaper status
 python -m pytest -q
 python scripts/refresh_macro_calendar.py
+python scripts/train_metalabel.py --ledger var/hlpaper.sqlite
 ```
+
+`train_metalabel.py` builds a leak-free tabular dataset from the ledger (and an
+optional 1h candle CSV), labels it with the stop, trail, and max-hold barriers,
+and runs a purged, embargoed walk-forward fit. LightGBM is the optional `ml`
+extra. Without it the same script uses a pure-Python logistic fit. It does not
+place orders.
 
 `refresh_macro_calendar.py` rewrites `config/macro_calendar.yaml` from BLS,
 BEA, Census, the Fed calendar, and the DOL claims schedule. A feed that fails

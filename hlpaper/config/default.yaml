@@ -1,4 +1,4 @@
-config_version: "2026-12-10.1"
+config_version: "2026-12-11.1"
 starting_equity_usd: "10000"
 loop_seconds: 60
 request_gap_seconds: "0.2"
@@ -18,9 +18,9 @@ universe:
   - PUMP
 leverage_variants:
   - 3
-  - 10
 fees:
   taker_rate: "0.00045"
+  maker_rate: "0.00015"
   source: "Hyperliquid docs, Fees, tier 0 base taker 0.045 percent for validator-operated perps. https://hyperliquid.gitbook.io/hyperliquid-docs/trading/fees"
 risk:
   risk_per_trade: "0.01"
@@ -70,6 +70,21 @@ research_books:
   confirm_leverage: 3
   confirm_trail_atr_multiple: "1.5"
   confirm_trail_arm_atr: "1.0"
+xsmom:
+  leverage: 3
+  lookback_days: 7
+  min_bars: 24
+  rebalance_hours: 4
+  top_k: 2
+  bottom_k: 2
+  # Each side's total notional is this fraction of book equity. Longs equal shorts.
+  side_notional_fraction: "0.5"
+maker_3x:
+  leverage: 3
+  timeout_cycles: 3
+  # taker walks the book after the timeout. cancel drops the resting order.
+  timeout_action: taker
+  allow_same_side_replace: false
 whales:
   enabled: true
   count: 12

@@ -26,7 +26,7 @@ def unrealized(pos: Position, mark: Decimal) -> Decimal:
 
 
 def book_equity(book: Book, marks: dict[str, Decimal]) -> Decimal:
-    total = book.cash
+    total = book.cash + book.reserved
     for coin, pos in book.positions.items():
         mark = marks.get(coin, pos.entry)
         total += pos.isolated_margin + unrealized(pos, mark)
@@ -50,8 +50,11 @@ def open_position(
     hour: int,
     config_version: str,
     config_hash: str,
+    *,
+    cash_reserved: bool = False,
 ) -> Position:
-    book.cash -= plan.margin + plan.fee
+    if not cash_reserved:
+        book.cash -= plan.margin + plan.fee
     pos = Position(
         coin=coin,
         side=side,
@@ -157,6 +160,7 @@ def choose_release(
     max_per_side: int,
     max_hold_ms: int,
     replace_flat: bool,
+    allow_same_side_replace: bool = True,
 ) -> tuple[str, str] | None:
     """Coin to close so `new_side` can enter, and the close reason.
 
@@ -169,6 +173,8 @@ def choose_release(
         return None
     if replace_flat:
         flats = [pos for pos in positions.values() if trends.get(pos.coin) == "flat"]
+        if not allow_same_side_replace:
+            flats = [pos for pos in flats if pos.side != new_side]
         if flats:
             oldest = min(flats, key=lambda pos: (pos.opened_ms, pos.coin))
             return oldest.coin, "replace"

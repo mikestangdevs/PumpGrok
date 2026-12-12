@@ -108,6 +108,18 @@ class Settings:
     confirm_leverage: int
     confirm_trail_atr: Decimal
     confirm_trail_arm: Decimal
+    maker_rate: Decimal
+    xsmom_leverage: int
+    xsmom_lookback_days: int
+    xsmom_min_bars: int
+    xsmom_rebalance_hours: int
+    xsmom_top_k: int
+    xsmom_bottom_k: int
+    xsmom_side_fraction: Decimal
+    maker_leverage: int
+    maker_timeout_cycles: int
+    maker_timeout_taker: bool
+    maker_allow_same_side_replace: bool
 
 
 def load_settings(path: Path) -> Settings:
@@ -165,6 +177,7 @@ def _build(
     whales = _map(raw, "whales")
     promo = _map(raw, "promotion")
     research = _map(raw, "research_books")
+    cross, maker = _books(raw)
     interval = str(regime["candle_interval"])
     if interval != "1h":
         raise ValueError("candle_interval must be 1h")
@@ -181,6 +194,7 @@ def _build(
         leverages=tuple(int(str(item)) for item in _seq(raw, "leverage_variants")),
         taker_rate=d(fees["taker_rate"]),
         fee_source=str(fees["source"]),
+        maker_rate=d(fees["maker_rate"]),
         risk_per_trade=d(risk["risk_per_trade"]),
         max_open_positions=int(str(risk["max_open_positions"])),
         max_per_side=int(str(risk["max_per_side"])),
@@ -231,6 +245,17 @@ def _build(
         confirm_leverage=int(str(research["confirm_leverage"])),
         confirm_trail_atr=d(research["confirm_trail_atr_multiple"]),
         confirm_trail_arm=d(research["confirm_trail_arm_atr"]),
+        xsmom_leverage=cross[0],
+        xsmom_lookback_days=cross[1],
+        xsmom_min_bars=cross[2],
+        xsmom_rebalance_hours=cross[3],
+        xsmom_top_k=cross[4],
+        xsmom_bottom_k=cross[5],
+        xsmom_side_fraction=cross[6],
+        maker_leverage=maker[0],
+        maker_timeout_cycles=maker[1],
+        maker_timeout_taker=maker[2],
+        maker_allow_same_side_replace=maker[3],
     )
 
 
@@ -294,6 +319,33 @@ def _level_settings(raw: dict[str, object]) -> LevelSettings:
     )
 
 
+def _books(
+    raw: dict[str, object],
+) -> tuple[tuple[int, int, int, int, int, int, Decimal], tuple[int, int, bool, bool]]:
+    cross = _map(raw, "xsmom")
+    maker = _map(raw, "maker_3x")
+    action = str(maker["timeout_action"])
+    if action not in ("taker", "cancel"):
+        raise ValueError("maker_3x.timeout_action must be taker or cancel")
+    return (
+        (
+            int(str(cross["leverage"])),
+            int(str(cross["lookback_days"])),
+            int(str(cross["min_bars"])),
+            int(str(cross["rebalance_hours"])),
+            int(str(cross["top_k"])),
+            int(str(cross["bottom_k"])),
+            d(cross["side_notional_fraction"]),
+        ),
+        (
+            int(str(maker["leverage"])),
+            int(str(maker["timeout_cycles"])),
+            action == "taker",
+            bool(maker["allow_same_side_replace"]),
+        ),
+    )
+
+
 def _validate(cfg: Settings) -> None:
     if not cfg.config_version.strip():
         raise ValueError("config_version is empty")
@@ -325,3 +377,21 @@ def _validate(cfg: Settings) -> None:
         raise ValueError("whale poll_per_cycle must be at least 1")
     if cfg.wide_stop_atr <= 0 or cfg.wide_leverage < 1 or cfg.confirm_leverage < 1:
         raise ValueError("research book leverage and stop must be positive")
+    _validate_books(cfg)
+
+
+def _validate_books(cfg: Settings) -> None:
+    if not (Decimal(0) <= cfg.maker_rate < Decimal(1)):
+        raise ValueError("maker fee must be in [0, 1)")
+    if cfg.xsmom_leverage < 1 or cfg.maker_leverage < 1:
+        raise ValueError("xsmom and maker leverage must be at least 1")
+    if cfg.xsmom_lookback_days < 1 or cfg.xsmom_min_bars < 2:
+        raise ValueError("xsmom lookback must cover at least two bars")
+    if cfg.xsmom_rebalance_hours < 1:
+        raise ValueError("xsmom rebalance_hours must be at least 1")
+    if cfg.xsmom_top_k < 1 or cfg.xsmom_bottom_k < 1:
+        raise ValueError("xsmom top_k and bottom_k must be at least 1")
+    if not (Decimal(0) < cfg.xsmom_side_fraction <= Decimal(1)):
+        raise ValueError("xsmom side notional fraction must be in (0, 1]")
+    if cfg.maker_timeout_cycles < 1:
+        raise ValueError("maker timeout_cycles must be at least 1")

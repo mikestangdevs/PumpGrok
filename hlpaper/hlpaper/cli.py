@@ -97,6 +97,7 @@ def _status_text(cfg: Settings, path: Path, kill_file: Path) -> str:
         macro = "\n".join(status_lines(cfg.macro_events, datetime.now(UTC)))
         return (
             f"ledger: missing\ntoday: {today}\ntoday_trades: 0\nhalt: clear\n"
+            "cross_book_net_exposure:\n  net_usd: 0\n  gross_long_usd: 0\n  gross_short_usd: 0\n"
             f"{macro}\nlive_trading: off\n"
         )
     ledger = Ledger(path, cfg.config_version, cfg.config_hash)
