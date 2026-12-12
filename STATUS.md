@@ -40,9 +40,13 @@ included. numpy and scipy are not required.
 uv run python scripts/replay_s1_exits.py --ledger var/paper_funnel.sqlite
 ```
 
-Replays the S1 ladder over `position_marks` (or `forward_marks` when a
-position has no mark path) and prints S1 against S0. It does not rewrite
-the baseline rows.
+Replays S0 `plan_exit` and the S1 ladder over `position_marks` only. A
+position with no `position_marks` price is counted as
+`skipped_no_position_marks` and is not filled from `forward_marks`. The
+print shows `S0_actual`, `S0_replayed`, and `S1_replayed`, plus
+`end_of_marks` when the mark path ended while S1 was still open. The
+default scope is the current `config_version`. `--include-legacy` adds
+`count_versions`. It does not rewrite the baseline rows.
 
 ## What Michael needs before Telegram or Grok x_search
 

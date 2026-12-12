@@ -821,8 +821,8 @@ class Ledger:
         )
         self._conn().commit()
 
-    def price_path(self, position_id: str, mint: str, after_ms: int) -> list[tuple[int, Decimal]]:
-        """Position marks, or forward marks when the position has no path."""
+    def position_mark_path(self, position_id: str) -> list[tuple[int, Decimal]]:
+        """Prices from ``position_marks`` only. Lab ``forward_marks`` are omitted."""
         rows = self._conn().execute(
             """
             SELECT poll_ms, price_usd FROM position_marks
@@ -831,7 +831,15 @@ class Ledger:
             """,
             (position_id,),
         )
-        path = [(int(row["poll_ms"]), Decimal(str(row["price_usd"]))) for row in rows]
+        return [(int(row["poll_ms"]), Decimal(str(row["price_usd"]))) for row in rows]
+
+    def price_path(self, position_id: str, mint: str, after_ms: int) -> list[tuple[int, Decimal]]:
+        """Position marks, or forward marks when the position has no path.
+
+        The exit replay does not call this. It uses ``position_mark_path`` so a
+        1h/3h/6h/24h lab horizon cannot stand in for the poll path.
+        """
+        path = self.position_mark_path(position_id)
         if path:
             return path
         forward = self._conn().execute(

@@ -15,7 +15,7 @@ The 15 percent figure matches the desk LiveGate floor in `src/pumpgrok/config/pr
 
 ## Config versions
 
-`config_version` in `src/pumpgrok/config/paper_funnel.toml` stamps every new ledger row. The 14-day clock and the closed-trade stats count every version in `count_versions`. The measurement tag `2026-12-06-paper-measure` lists `2026-12-05-paper` beside itself, so the 14-day clock and the 100-close tally carry over. A version that is not listed does not count. The lab table still uses only the current `config_version`.
+`config_version` in `src/pumpgrok/config/paper_funnel.toml` stamps every new ledger row. The 14-day clock and the closed-trade stats count every version in `count_versions`. The measurement tag `2026-12-06-paper-measure` lists `2026-12-05-paper` beside itself, so the 14-day clock and the 100-close tally carry over. A version that is not listed does not count. The lab table still uses only the current `config_version`. The sleeves block's s0 line also uses only the current `config_version`, so a legacy close does not move that line's expectancy, drawdown, quant metrics, or the `beats_s0` check. The 14-day clock and the headline closed-trade stats still pool `count_versions`.
 
 A logged gate or candidate rule is promoted into the config only when at least 30 evaluations were flagged and losers avoided exceed winners missed. A version may change at most 3 rules. The lab table prints `too_thin` below 30 and never edits the config.
 
