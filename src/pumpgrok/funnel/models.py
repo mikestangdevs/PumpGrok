@@ -62,6 +62,7 @@ class TokenFacts:
     onchain_lp_burned: bool | None = None
     smart_wallets_inside: int | None = None
     smart_wallets_selling: int | None = None
+    social_text: str = ""
 
 
 @dataclass(frozen=True)

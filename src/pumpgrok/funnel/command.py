@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import logging
 import re
 import sys
 
@@ -16,11 +17,15 @@ from pumpgrok.funnel.judge import PaperJudge, install_judge
 from pumpgrok.funnel.ledger import Ledger
 from pumpgrok.funnel.report import render_report
 from pumpgrok.funnel.session import run_session
+from pumpgrok.funnel.shadow_judge import arm_shadow
 from pumpgrok.funnel.signals import ConfigSignal, install_signal_source
 from pumpgrok.funnel.smart_wallets import SmartWalletBook, install_wallet_book
+from pumpgrok.funnel.telegram_calls import arm_telegram
 from pumpgrok.replay.clock import WallClock
 
 __all__ = ["paper_funnel_command"]
+
+log = logging.getLogger("pumpgrok.funnel")
 
 _DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
@@ -67,6 +72,7 @@ def _session(args: argparse.Namespace, cfg: FunnelConfig) -> int:
         )
     )
     install_judge(PaperJudge())
+    _arm_optional(cfg)
     try:
         asyncio.run(
             run_session(
@@ -84,6 +90,19 @@ def _session(args: argparse.Namespace, cfg: FunnelConfig) -> int:
         ledger.close()
     _say(sys.stdout, render_report(cfg).rstrip("\n"))
     return EXIT_OK
+
+
+def _arm_optional(cfg: FunnelConfig) -> None:
+    """Shadow judge and Telegram stay optional. A failure does not stop paper mode."""
+    if cfg.judge_shadow:
+        try:
+            arm_shadow(cfg.judge_base_url, cfg.judge_provider, WallClock())
+        except Exception as exc:
+            log.info("shadow judge not armed error=%s", type(exc).__name__)
+    try:
+        arm_telegram()
+    except Exception as exc:
+        log.info("telegram listener not armed error=%s", type(exc).__name__)
 
 
 def _refuses_live(args: argparse.Namespace, settings: Settings) -> bool:

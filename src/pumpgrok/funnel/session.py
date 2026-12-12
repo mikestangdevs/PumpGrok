@@ -27,6 +27,8 @@ from pumpgrok.funnel.models import Judgement, Mark, PollStats, Position, TokenFa
 from pumpgrok.funnel.sellability import SellQuote, TokenFlags, decide_sellability
 from pumpgrok.funnel.signal_log import record_signal_calls, update_signal_outcomes
 from pumpgrok.funnel.signals import SignalSource
+from pumpgrok.funnel.sleeve_runner import advance_sleeves
+from pumpgrok.funnel.sleeves import is_baseline_position
 from pumpgrok.funnel.smart_wallets import SmartWalletBook, current_wallet_book
 from pumpgrok.replay.clock import Clock
 
@@ -133,6 +135,17 @@ async def run_once(
     await _fill_forward(feed, ledger, cfg, ts=ts, now_ms=now_ms)
     await update_signal_outcomes(
         feed, ledger, cfg, judgements, ledger.open_positions(), ts=ts, now_ms=now_ms
+    )
+    await advance_sleeves(
+        feed,
+        ledger,
+        cfg,
+        judgements,
+        positions,
+        ts=ts,
+        now_ms=now_ms,
+        kill=kill,
+        signal=signal,
     )
     return PollStats(
         discovered=len(discovered),
@@ -303,7 +316,7 @@ async def _evaluate(
     btc_1h: Decimal | None,
     sol_1h: Decimal | None,
 ) -> tuple[list[Judgement], int]:
-    open_mints = {pos.mint for pos in positions}
+    open_mints = {pos.mint for pos in positions if is_baseline_position(cfg, pos)}
     judgements: list[Judgement] = []
     evaluated = 0
     for mint in mints:
@@ -610,6 +623,8 @@ async def _advance_stages(
         return
     book = current_wallet_book()
     for pos in ledger.open_positions():
+        if not is_baseline_position(cfg, pos):
+            continue
         if pos.stages_done >= len(cfg.entry_stages):
             continue
         if now_ms <= pos.opened_ms + pos.stages_done * cfg.stage_gap_seconds * 1000:
@@ -663,7 +678,7 @@ def _open_ranked(
     ts: str,
     now_ms: int,
 ) -> int:
-    open_mints = {pos.mint for pos in positions}
+    open_mints = {pos.mint for pos in positions if is_baseline_position(cfg, pos)}
     current = [pos for pos in positions if counts_version(cfg, pos.config_version)]
     deployed = sum((pos.cost_usd_remaining for pos in current), start=Decimal(0))
     slots = cfg.max_open_positions - len(current)
@@ -801,8 +816,9 @@ def _store_judgements(ledger: Ledger, judgements: list[Judgement], ts: str, now_
 
 
 def _halted(ledger: Ledger, positions: list[Position], cfg: FunnelConfig, day: str) -> bool:
+    baseline = [pos for pos in positions if is_baseline_position(cfg, pos)]
     total = ledger.realized_on(day) + sum(
-        (unrealized_pnl(pos, cfg) for pos in positions), start=Decimal(0)
+        (unrealized_pnl(pos, cfg) for pos in baseline), start=Decimal(0)
     )
     if total <= -cfg.daily_loss_halt_usd:
         return True

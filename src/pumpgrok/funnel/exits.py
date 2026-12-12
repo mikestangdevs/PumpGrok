@@ -8,7 +8,7 @@ from pumpgrok.funnel.config import FunnelConfig
 from pumpgrok.funnel.fills import drain_slippage_bps, protective_mid
 from pumpgrok.funnel.models import ExitOrder, Mark, Position
 
-__all__ = ["note_fresh_mark", "plan_exit"]
+__all__ = ["hazard_exit", "note_fresh_mark", "plan_exit"]
 
 
 def note_fresh_mark(pos: Position, mark: Mark, now_ms: int) -> None:
@@ -64,6 +64,38 @@ def _choose(
     return _profit(pos, cfg, fresh) or _time_stop(pos, cfg, now_ms, fresh, stale=False)
 
 
+def hazard_exit(
+    pos: Position,
+    mark: Mark,
+    cfg: FunnelConfig,
+    now_ms: int,
+    *,
+    kill: bool,
+    include_price_stop: bool = True,
+) -> ExitOrder | None:
+    """Kill switch and rug-style exits. Profit and time rules stay with the caller.
+
+    ``include_price_stop`` defaults on, which is the baseline path. A sleeve that
+    replaces the hard stop after its first scale-out passes False.
+    """
+    fresh = mark.price_usd if mark.price_usd is not None and mark.price_usd > 0 else None
+    mid = fresh if fresh is not None else pos.last_price
+    if not (pos.status == "open" and pos.tokens_remaining > 0 and mid > 0):
+        return None
+    stale = fresh is None
+    if kill:
+        return _all(pos, "kill_switch", mid, stale)
+    return _forced(
+        pos,
+        mark,
+        cfg,
+        mid,
+        stale=stale,
+        now_ms=now_ms,
+        include_price_stop=include_price_stop,
+    )
+
+
 def _forced(
     pos: Position,
     mark: Mark,
@@ -72,6 +104,7 @@ def _forced(
     *,
     stale: bool,
     now_ms: int,
+    include_price_stop: bool = True,
 ) -> ExitOrder | None:
     order: ExitOrder | None = None
     if mark.rugged is True:
@@ -88,7 +121,7 @@ def _forced(
         order = _all(pos, "panic", mid, stale)
     elif _lp_unlock(pos, mark, cfg):
         order = _all(pos, "lp_unlock", mid, stale)
-    elif not stale and pos.entry_price > 0:
+    elif include_price_stop and not stale and pos.entry_price > 0:
         order = _price_stop(pos, mark, cfg, mid, now_ms)
     return order
 

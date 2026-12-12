@@ -19,6 +19,7 @@ from pumpgrok.funnel.signals import CallerWeight
 __all__ = [
     "FunnelConfig",
     "FunnelConfigError",
+    "Sleeve",
     "TakeProfit",
     "counts_version",
     "load_funnel_config",
@@ -47,6 +48,22 @@ class TakeProfit:
 
     gain_pct: Decimal
     sell_fraction_of_original: Decimal
+
+
+@dataclass(frozen=True)
+class Sleeve:
+    """One additive paper book. It never replaces the baseline config version."""
+
+    sleeve_id: str
+    config_version: str
+    enabled: bool
+    entry: str
+    exits: str
+    pullback_min: Decimal = Decimal("0.25")
+    pullback_max: Decimal = Decimal("0.40")
+    pullback_window_seconds: int = 3600
+    judge_take_cutoff: Decimal = Decimal("0.55")
+    ct_breadth_min: int = 2
 
 
 @dataclass(frozen=True)
@@ -141,6 +158,10 @@ class FunnelConfig:
     price_velocity_pct: Decimal
     quote_drain_pct: Decimal
     count_versions: tuple[str, ...] = ()
+    sleeves: tuple[Sleeve, ...] = ()
+    judge_shadow: bool = True
+    judge_provider: str = "auto"
+    judge_base_url: str = "http://10.20.10.19:8000/v1"
 
 
 def packaged_config_path() -> Path:
@@ -274,6 +295,10 @@ def _build(raw: object) -> FunnelConfig:
         price_velocity_pct=_dec(exits, "price_velocity_pct", Decimal("0.01"), Decimal("0.99")),
         quote_drain_pct=_dec(exits, "quote_drain_pct", Decimal("0.01"), Decimal("0.99")),
         count_versions=_count_versions(funnel, _version(funnel)),
+        sleeves=_sleeves(root, _version(funnel)),
+        judge_shadow=_optional_bool(judge, "shadow", True),
+        judge_provider=_provider(judge),
+        judge_base_url=_judge_base(judge),
     )
     _check_fast_rug(built)
     return built
@@ -358,6 +383,12 @@ def _int(table: dict[str, object], name: str, low: int, high: int) -> int:
     if value < low or value > high:
         raise FunnelConfigError(f"{name} out of range")
     return value
+
+
+def _optional_bool(table: dict[str, object], name: str, default: bool) -> bool:
+    if name not in table:
+        return default
+    return _bool(table, name)
 
 
 def _bool(table: dict[str, object], name: str) -> bool:
@@ -448,6 +479,88 @@ def _stages(entries: dict[str, object]) -> tuple[Decimal, ...]:
     if sum(stages, start=Decimal(0)) != Decimal(1):
         raise FunnelConfigError("entry stages must sum to 1")
     return tuple(stages)
+
+
+_ENTRIES = frozenset({"immediate", "pullback", "shadow", "ct_gated", "smart_tiebreak"})
+_EXITS = frozenset({"s1", "none", "baseline"})
+
+
+def _sleeves(root: dict[str, object], baseline: str) -> tuple[Sleeve, ...]:
+    raw = root.get("sleeves")
+    if not isinstance(raw, dict):
+        return _default_sleeves()
+    found: list[Sleeve] = []
+    for key in ("s1", "s2", "s3", "s4", "s5"):
+        item = raw.get(key)
+        if not isinstance(item, dict):
+            raise FunnelConfigError(f"sleeves.{key} missing")
+        row = {str(name): value for name, value in item.items()}
+        found.append(_one_sleeve(key, row, baseline))
+    return tuple(found)
+
+
+def _default_sleeves() -> tuple[Sleeve, ...]:
+    return (
+        Sleeve("s1", "2026-12-12-s1-exits-v2", True, "immediate", "s1"),
+        Sleeve("s2", "2026-12-12-s2-pullback-entry", True, "pullback", "s1"),
+        Sleeve("s3", "2026-12-12-s3-ct-shadow", True, "shadow", "none"),
+        Sleeve("s4", "2026-12-12-s4-ct-gated", False, "ct_gated", "s1"),
+        Sleeve("s5", "2026-12-12-s5-smart-wallet", False, "smart_tiebreak", "s1"),
+    )
+
+
+def _one_sleeve(sleeve_id: str, row: dict[str, object], baseline: str) -> Sleeve:
+    version = _version({"config_version": row.get("config_version")})
+    if version == baseline:
+        raise FunnelConfigError("sleeve config_version must not replace the baseline")
+    entry = row.get("entry")
+    exits = row.get("exits")
+    if entry not in _ENTRIES or exits not in _EXITS:
+        raise FunnelConfigError(f"sleeves.{sleeve_id} entry or exits invalid")
+    return Sleeve(
+        sleeve_id,
+        version,
+        _bool(row, "enabled"),
+        str(entry),
+        str(exits),
+        _optional_dec(row, "pullback_min", Decimal("0.25")),
+        _optional_dec(row, "pullback_max", Decimal("0.40")),
+        _optional_int(row, "pullback_window_seconds", 3600),
+        _optional_dec(row, "judge_take_cutoff", Decimal("0.55")),
+        _optional_int(row, "ct_breadth_min", 2),
+    )
+
+
+def _optional_dec(table: dict[str, object], name: str, default: Decimal) -> Decimal:
+    if name not in table:
+        return default
+    return _dec(table, name, Decimal(0), Decimal(100))
+
+
+def _optional_int(table: dict[str, object], name: str, default: int) -> int:
+    if name not in table:
+        return default
+    return _int(table, name, 1, 86_400)
+
+
+def _provider(table: dict[str, object]) -> str:
+    value = table.get("provider", "auto")
+    if value not in {"auto", "deepseek", "grok"}:
+        raise FunnelConfigError("judge provider invalid")
+    return str(value)
+
+
+def _judge_base(table: dict[str, object]) -> str:
+    value = table.get("deepseek_base_url", "http://10.20.10.19:8000/v1")
+    if not isinstance(value, str) or any(char.isspace() for char in value):
+        raise FunnelConfigError("judge deepseek_base_url invalid")
+    if KEY_BEARING_VALUE_RE.search(value):
+        raise FunnelConfigError("judge deepseek_base_url invalid")
+    parts = urlsplit(value)
+    bare = not parts.username and not parts.password and not parts.query and not parts.fragment
+    if parts.scheme not in {"http", "https"} or not parts.hostname or not bare:
+        raise FunnelConfigError("judge deepseek_base_url invalid")
+    return value
 
 
 def _addresses(wallets: dict[str, object]) -> tuple[str, ...]:

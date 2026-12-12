@@ -96,8 +96,6 @@ CREATE TABLE IF NOT EXISTS positions (
   entry_lp_locked_pct TEXT NOT NULL DEFAULT '0',
   config_version TEXT NOT NULL DEFAULT ''
 );
-CREATE UNIQUE INDEX IF NOT EXISTS positions_one_open_mint
-  ON positions(mint) WHERE status = 'open';
 CREATE TABLE IF NOT EXISTS trades (
   id INTEGER PRIMARY KEY,
   position_id TEXT NOT NULL,
@@ -320,6 +318,45 @@ CREATE TABLE IF NOT EXISTS shadow_exits (
   delta_bps TEXT,
   config_version TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS pullback_watches (
+  id INTEGER PRIMARY KEY,
+  mint TEXT NOT NULL,
+  config_version TEXT NOT NULL,
+  status TEXT NOT NULL,
+  started_ms INTEGER NOT NULL,
+  high_price TEXT NOT NULL,
+  liquidity_at_high TEXT NOT NULL,
+  last_price TEXT NOT NULL,
+  last_liquidity TEXT NOT NULL,
+  snapshot_json TEXT NOT NULL,
+  reason TEXT NOT NULL DEFAULT '',
+  updated_ms INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS pullback_one_watch
+  ON pullback_watches(mint, config_version) WHERE status = 'watching';
+CREATE TABLE IF NOT EXISTS ct_features (
+  id INTEGER PRIMARY KEY,
+  mint TEXT NOT NULL,
+  ts TEXT NOT NULL,
+  epoch_ms INTEGER NOT NULL,
+  config_version TEXT NOT NULL DEFAULT '',
+  caller_hits TEXT NOT NULL DEFAULT '',
+  social_text TEXT NOT NULL DEFAULT '',
+  judge_take TEXT NOT NULL DEFAULT '',
+  judge_organic TEXT NOT NULL DEFAULT '',
+  judge_late TEXT NOT NULL DEFAULT '',
+  judge_exit_risk TEXT NOT NULL DEFAULT '',
+  narrative_text TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS sleeve_books (
+  config_version TEXT PRIMARY KEY,
+  sleeve_id TEXT NOT NULL,
+  paper_equity_usd TEXT NOT NULL,
+  realized_pnl_usd TEXT NOT NULL,
+  day TEXT NOT NULL,
+  day_pnl_usd TEXT NOT NULL,
+  halted INTEGER NOT NULL DEFAULT 0
+);
 """
 
 
@@ -383,6 +420,13 @@ class Ledger:
             self._conn().execute(
                 "ALTER TABLE positions ADD COLUMN sample_ms INTEGER NOT NULL DEFAULT 0"
             )
+        self._conn().execute("DROP INDEX IF EXISTS positions_one_open_mint")
+        self._conn().execute(
+            """
+            CREATE UNIQUE INDEX IF NOT EXISTS positions_one_open_mint_version
+            ON positions(mint, config_version) WHERE status = 'open'
+            """
+        )
 
     def _add_text(self, table: str, column: str) -> None:
         cols = {str(row[1]) for row in self._conn().execute(f"PRAGMA table_info({table})")}
@@ -448,8 +492,9 @@ class Ledger:
         )
         self._conn().commit()
 
-    def add_trade(self, trade: Trade) -> None:
+    def add_trade(self, trade: Trade, *, config_version: str | None = None) -> None:
         pnl = "" if trade.pnl_usd is None else _text(trade.pnl_usd)
+        version = self.config_version if config_version is None else config_version
         self._conn().execute(
             """
             INSERT INTO trades (
@@ -471,7 +516,7 @@ class Ledger:
                 _text(trade.slippage_usd),
                 pnl,
                 trade.reason,
-                self.config_version,
+                version,
             ),
         )
         self._conn().commit()
@@ -551,7 +596,7 @@ class Ledger:
 
     def open_positions(self) -> list[Position]:
         rows = self._conn().execute(
-            "SELECT * FROM positions WHERE status = 'open' ORDER BY opened_ms"
+            "SELECT * FROM positions WHERE status = 'open' ORDER BY opened_ms, position_id"
         )
         return [_position(row) for row in rows]
 
@@ -587,6 +632,217 @@ class Ledger:
             if self._same_version(str(row["config_version"])):
                 total += Decimal(str(row["pnl_usd"]))
         return total
+
+    def realized_for(self, day: str, version: str) -> Decimal:
+        """Sell pnl for one sleeve on one UTC day. Other sleeves are not included."""
+        rows = self._conn().execute(
+            """
+            SELECT pnl_usd FROM trades
+            WHERE side = 'sell' AND ts LIKE ? AND pnl_usd != '' AND config_version = ?
+            """,
+            (f"{day}%", version),
+        )
+        return sum((Decimal(str(row["pnl_usd"])) for row in rows), start=Decimal(0))
+
+    def realized_version(self, version: str) -> Decimal:
+        """Cumulative realized pnl for one config version."""
+        rows = self._conn().execute(
+            """
+            SELECT realized_pnl_usd FROM positions
+            WHERE status = 'closed' AND config_version = ?
+            """,
+            (version,),
+        )
+        return sum((Decimal(str(row["realized_pnl_usd"])) for row in rows), start=Decimal(0))
+
+    def add_watch(
+        self,
+        *,
+        mint: str,
+        config_version: str,
+        started_ms: int,
+        high: Decimal,
+        liquidity: Decimal,
+        snapshot: str,
+    ) -> None:
+        self._conn().execute(
+            """
+            INSERT INTO pullback_watches (
+              mint, config_version, status, started_ms, high_price, liquidity_at_high,
+              last_price, last_liquidity, snapshot_json, reason, updated_ms
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?)
+            """,
+            (
+                mint,
+                config_version,
+                "watching",
+                started_ms,
+                _text(high),
+                _text(liquidity),
+                _text(high),
+                _text(liquidity),
+                snapshot,
+                "waiting",
+                started_ms,
+            ),
+        )
+        self._conn().commit()
+
+    def watch_exists(self, mint: str, config_version: str) -> bool:
+        row = (
+            self._conn()
+            .execute(
+                """
+            SELECT 1 AS hit FROM pullback_watches
+            WHERE mint = ? AND config_version = ? LIMIT 1
+            """,
+                (mint, config_version),
+            )
+            .fetchone()
+        )
+        return row is not None
+
+    def watching(self, config_version: str) -> list[sqlite3.Row]:
+        return list(
+            self._conn().execute(
+                """
+                SELECT * FROM pullback_watches
+                WHERE status = 'watching' AND config_version = ?
+                ORDER BY id
+                """,
+                (config_version,),
+            )
+        )
+
+    def update_watch(
+        self,
+        row_id: int,
+        *,
+        status: str,
+        high: Decimal,
+        liquidity_at_high: Decimal,
+        last_price: Decimal,
+        last_liquidity: Decimal,
+        reason: str,
+        now_ms: int,
+    ) -> None:
+        self._conn().execute(
+            """
+            UPDATE pullback_watches SET
+              status=?, high_price=?, liquidity_at_high=?, last_price=?,
+              last_liquidity=?, reason=?, updated_ms=?
+            WHERE id=?
+            """,
+            (
+                status,
+                _text(high),
+                _text(liquidity_at_high),
+                _text(last_price),
+                _text(last_liquidity),
+                reason[:80],
+                now_ms,
+                row_id,
+            ),
+        )
+        self._conn().commit()
+
+    def add_ct_feature(
+        self,
+        *,
+        mint: str,
+        ts: str,
+        epoch_ms: int,
+        config_version: str,
+        caller_hits: str,
+        social_text: str,
+        judge_take: str,
+        judge_organic: str,
+        judge_late: str,
+        judge_exit_risk: str,
+        narrative: str,
+    ) -> None:
+        self._conn().execute(
+            """
+            INSERT INTO ct_features (
+              mint, ts, epoch_ms, config_version, caller_hits, social_text,
+              judge_take, judge_organic, judge_late, judge_exit_risk, narrative_text
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?)
+            """,
+            (
+                mint,
+                ts,
+                epoch_ms,
+                config_version,
+                caller_hits[:200],
+                social_text[:200],
+                judge_take[:40],
+                judge_organic[:40],
+                judge_late[:40],
+                judge_exit_risk[:40],
+                narrative[:200],
+            ),
+        )
+        self._conn().commit()
+
+    def save_sleeve_book(
+        self,
+        *,
+        config_version: str,
+        sleeve_id: str,
+        equity: Decimal,
+        realized: Decimal,
+        day: str,
+        day_pnl: Decimal,
+        halted: bool,
+    ) -> None:
+        self._conn().execute(
+            """
+            INSERT INTO sleeve_books (
+              config_version, sleeve_id, paper_equity_usd, realized_pnl_usd,
+              day, day_pnl_usd, halted
+            ) VALUES (?,?,?,?,?,?,?)
+            ON CONFLICT(config_version) DO UPDATE SET
+              sleeve_id=excluded.sleeve_id,
+              paper_equity_usd=excluded.paper_equity_usd,
+              realized_pnl_usd=excluded.realized_pnl_usd,
+              day=excluded.day,
+              day_pnl_usd=excluded.day_pnl_usd,
+              halted=excluded.halted
+            """,
+            (
+                config_version,
+                sleeve_id,
+                _text(equity),
+                _text(realized),
+                day,
+                _text(day_pnl),
+                1 if halted else 0,
+            ),
+        )
+        self._conn().commit()
+
+    def price_path(self, position_id: str, mint: str, after_ms: int) -> list[tuple[int, Decimal]]:
+        """Position marks, or forward marks when the position has no path."""
+        rows = self._conn().execute(
+            """
+            SELECT poll_ms, price_usd FROM position_marks
+            WHERE position_id = ? AND price_usd IS NOT NULL
+            ORDER BY poll_ms
+            """,
+            (position_id,),
+        )
+        path = [(int(row["poll_ms"]), Decimal(str(row["price_usd"]))) for row in rows]
+        if path:
+            return path
+        forward = self._conn().execute(
+            """
+            SELECT due_ms, price_usd FROM forward_marks
+            WHERE mint = ? AND due_ms >= ? AND price_usd != ''
+            ORDER BY due_ms
+            """,
+            (mint, after_ms),
+        )
+        return [(int(row["due_ms"]), Decimal(str(row["price_usd"]))) for row in forward]
 
     def version_bounds(self) -> tuple[int | None, int | None]:
         """First and last epoch ms stamped with this config version."""
@@ -765,7 +1021,9 @@ class Ledger:
         late: Decimal,
         exit_risk: Decimal,
         take: Decimal,
+        config_version: str | None = None,
     ) -> None:
+        version = self.config_version if config_version is None else config_version
         self._conn().execute(
             """
             INSERT INTO judge_notes (
@@ -786,7 +1044,7 @@ class Ledger:
                 "",
                 "",
                 "",
-                self.config_version,
+                version,
             ),
         )
         self._conn().commit()

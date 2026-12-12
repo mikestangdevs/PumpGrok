@@ -6,7 +6,8 @@ import logging
 from decimal import Decimal
 
 from pumpgrok.funnel.config import FunnelConfig
-from pumpgrok.funnel.exits import note_fresh_mark, plan_exit
+from pumpgrok.funnel.exits import note_fresh_mark
+from pumpgrok.funnel.exits_s1 import plan_exit_for
 from pumpgrok.funnel.fills import buy_fill, scaled_slippage_bps, sell_fill
 from pumpgrok.funnel.gates import evaluate_gates
 from pumpgrok.funnel.models import ExitOrder, Judgement, Mark, Position, TokenFacts, Trade
@@ -226,7 +227,7 @@ def consider_mark(
     pos: Position, mark: Mark, cfg: FunnelConfig, now_ms: int, *, kill: bool
 ) -> ExitOrder | None:
     """Ask the exit rules against the previous sample, then store this mark."""
-    order = plan_exit(pos, mark, cfg, now_ms, kill=kill)
+    order = plan_exit_for(pos, mark, cfg, now_ms, kill=kill)
     note_fresh_mark(pos, mark, now_ms)
     _remember_sample(pos, mark, now_ms)
     return order

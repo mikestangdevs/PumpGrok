@@ -81,6 +81,7 @@ def build_facts(
         graph_insiders=_graph_count(rug_row),
         deepest_pool_usd=_deepest_quote(pools)[0],
         top10_with_pool_pct=_top10_all(holders),
+        social_text=_social_text(dex),
     )
 
 
@@ -616,6 +617,26 @@ def _symbol(rug: dict[str, object] | None, dex: object, mint: str) -> str:
         if _text(_get(base, "address")) == mint:
             return clean_symbol(_get(base, "symbol"))
     return clean_symbol(mint[:8])
+
+
+def _social_text(dex: object) -> str:
+    """Counts of DexScreener social kinds. URLs are not stored."""
+    counts: dict[str, int] = {}
+    for pair in _pairs(dex):
+        info = _dict(pair.get("info"))
+        if info is None:
+            continue
+        for item in _list(info.get("socials")) or []:
+            row = _dict(item)
+            kind = (_text(_get(row, "type")) or "social").lower()
+            if kind.isascii() and kind.replace("_", "").isalnum():
+                counts[kind] = counts.get(kind, 0) + 1
+        sites = _list(info.get("websites")) or []
+        if sites:
+            counts["website"] = counts.get("website", 0) + len(sites)
+    if not counts:
+        return ""
+    return " ".join(f"{name}={counts[name]}" for name in sorted(counts))[:200]
 
 
 def _pairs(payload: object) -> list[dict[str, object]]:
