@@ -10,7 +10,7 @@ from pathlib import Path
 from hlpaper.engine import boot, run_cycle
 from hlpaper.ledger import SCHEMA, Ledger
 from hlpaper.macro import MacroEvent
-from hlpaper.models import CONFIRM_VARIANT, WIDE_VARIANT, Position
+from hlpaper.models import CONFIRM_VARIANT, MAKER_VARIANT, WIDE_VARIANT, Position
 from hlpaper.portfolio import tighten_stop
 from tests.support import NOW, NOW_MS, FakeSource, book_payload, candle_rows, meta_payload, settings
 
@@ -43,14 +43,15 @@ def test_cycle_opens_at_the_book_not_the_mark(tmp_path: Path) -> None:
     app = _app(tmp_path, source)
     run_cycle(app, NOW)
     opens = app.ledger.query("SELECT * FROM trades WHERE action = 'open'")
-    baseline = [row for row in opens if row["variant"] in (3, 10)]
-    assert len(baseline) == 2
+    baseline = [row for row in opens if row["variant"] == 3]
+    assert len(baseline) == 1
     for row in opens:
         assert row["price"] == "100.5"
         assert row["config_version"] == app.cfg.config_version
         assert row["price"] != "100"
-    assert {row["variant"] for row in baseline} == {3, 10}
-    assert {row["variant"] for row in opens} >= {3, 10, WIDE_VARIANT, CONFIRM_VARIANT}
+    assert {row["variant"] for row in baseline} == {3}
+    assert MAKER_VARIANT not in {row["variant"] for row in opens}
+    assert {row["variant"] for row in opens} >= {3, WIDE_VARIANT, CONFIRM_VARIANT}
     decisions = app.ledger.query(
         "SELECT entry_bias, reasons, trend, trend_1h, trend_4h, agree_4h FROM decisions"
     )
@@ -196,7 +197,7 @@ def test_macro_freeze_blocks_entries_and_keeps_the_open_stop(tmp_path: Path) -> 
         for lev, book in app.books.items()
         if "BTC" in book.positions
     }
-    assert len(stops) == 2
+    assert len(stops) == 1
     later = NOW + timedelta(minutes=30)
     app.cfg = _quiet_cfg(macro_events=(MacroEvent("FOMC", later, True),))
     run_cycle(app, later)
@@ -400,14 +401,14 @@ def test_stale_flat_position_exits_and_a_winner_stays(tmp_path: Path) -> None:
     ledger = Ledger(tmp_path / "book.sqlite", cfg.config_version, cfg.config_hash)
     app = boot(cfg, source, ledger, tmp_path / "KILL")
     run_cycle(app, NOW)
-    young = app.books[10].positions["BTC"]
+    young = app.research["wide"].positions["BTC"]
     app.books[3].positions["BTC"].opened_ms = NOW_MS - 49 * 3_600_000
     source.candles = candle_rows(end="100", step="1")
     app.candles.clear()
     app.candles_4h.clear()
     run_cycle(app, NOW + timedelta(hours=1))
     assert "BTC" not in app.books[3].positions
-    assert "BTC" in app.books[10].positions
+    assert "BTC" in app.research["wide"].positions
     reasons = {
         str(row["reason"])
         for row in app.ledger.query(
@@ -484,6 +485,75 @@ def test_retired_five_keeps_history_and_takes_no_new_trades(tmp_path: Path) -> N
     text = render_report(app.ledger, cfg)
     assert "variant 5x retired" in text
     assert "prior-version variants kept in the ledger: 5x" in text
+
+
+def test_retired_ten_keeps_history_and_takes_no_new_trades(tmp_path: Path) -> None:
+    cfg = _quiet_cfg(macro_events=())
+    assert 10 not in cfg.leverages
+    ledger = Ledger(tmp_path / "book.sqlite", cfg.config_version, cfg.config_hash)
+    ledger.save_variant(
+        (10, "9000", "0", "2026-12-05", "10000", "", cfg.config_version, cfg.config_hash)
+    )
+    ledger.insert_position(
+        (
+            10,
+            "ETH",
+            "long",
+            "1",
+            "100",
+            "90",
+            "80",
+            10,
+            "10",
+            "10",
+            "0",
+            "0",
+            "2026-12-05T00:00:00Z",
+            NOW_MS - 1000,
+            "",
+            "open",
+            "",
+            "0",
+            0,
+            cfg.config_version,
+            cfg.config_hash,
+        )
+    )
+    ledger.insert_trade(
+        (
+            "2026-12-07T00:00:00Z",
+            1,
+            "2026-12-07.1",
+            "old",
+            10,
+            "ETH",
+            "long",
+            "close",
+            "1",
+            "100",
+            "0",
+            "100",
+            "stop",
+            "1",
+        )
+    )
+    ledger.commit()
+    app = boot(cfg, FakeSource(), ledger, tmp_path / "KILL")
+    assert app.books[10].entries_enabled is False
+    assert "ETH" in app.books[10].positions
+    run_cycle(app, NOW)
+    opened = app.ledger.query("SELECT * FROM trades WHERE variant = 10 AND action = 'open'")
+    assert opened == []
+    skipped = app.ledger.query(
+        "SELECT reason FROM variant_actions WHERE variant = 10 AND coin = 'BTC'"
+    )
+    assert skipped
+    assert all(row["reason"] == "retired" for row in skipped)
+    from hlpaper.report import render_report
+
+    text = render_report(app.ledger, cfg)
+    assert "variant 10x retired" in text
+    assert "prior-version variants kept in the ledger: 10x" in text
 
 
 def test_old_decision_table_gains_regime_columns(tmp_path: Path) -> None:

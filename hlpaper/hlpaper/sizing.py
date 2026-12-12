@@ -69,13 +69,15 @@ def build_plan(
     tiers: tuple[Tier, ...],
     cash: Decimal,
     cfg: Settings,
+    fee_rate: Decimal | None = None,
 ) -> tuple[Plan | None, str]:
     notional = vwap * qty
     cap = tier_max_leverage(tiers, notional)
     if leverage > cap:
         return None, "leverage_above_asset_max"
     margin = notional / Decimal(leverage)
-    fee = notional * cfg.taker_rate
+    rate = cfg.taker_rate if fee_rate is None else fee_rate
+    fee = notional * rate
     if margin + fee > cash:
         return None, "margin_exceeds_cash"
     if margin <= ZERO:
@@ -109,6 +111,7 @@ def plan_entry(
     levels: tuple[Level, ...],
     cfg: Settings,
     stop_atr_multiple: Decimal | None = None,
+    fee_rate: Decimal | None = None,
 ) -> tuple[Plan | None, str]:
     """Return a book-priced plan, or `(None, reason)`.
 
@@ -137,4 +140,6 @@ def plan_entry(
     stop = _stop(side, walked.vwap, stop_dist)
     if stop is None:
         return None, "stop_non_positive"
-    return build_plan(side, walked.vwap, filled, stop, leverage, tiers, cash, cfg)
+    return build_plan(
+        side, walked.vwap, filled, stop, leverage, tiers, cash, cfg, fee_rate=fee_rate
+    )

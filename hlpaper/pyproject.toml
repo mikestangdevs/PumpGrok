@@ -6,6 +6,9 @@ readme = "README.md"
 requires-python = ">=3.12"
 dependencies = ["pyyaml>=6.0.3,<7"]
 
+[project.optional-dependencies]
+ml = ["lightgbm>=4.6,<5"]
+
 [project.scripts]
 hlpaper = "hlpaper.cli:cli"
 

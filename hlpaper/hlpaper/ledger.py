@@ -62,7 +62,8 @@ CREATE TABLE IF NOT EXISTS trades (
   fee TEXT NOT NULL,
   notional TEXT NOT NULL,
   reason TEXT NOT NULL,
-  realized_pnl TEXT NOT NULL
+  realized_pnl TEXT NOT NULL,
+  liquidity TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS positions (
   id INTEGER PRIMARY KEY,
@@ -279,6 +280,25 @@ CREATE TABLE IF NOT EXISTS level_outcomes (
   lookahead_bars INTEGER NOT NULL,
   event_key TEXT NOT NULL UNIQUE
 );
+CREATE TABLE IF NOT EXISTS resting_orders (
+  id INTEGER PRIMARY KEY,
+  variant INTEGER NOT NULL,
+  coin TEXT NOT NULL,
+  side TEXT NOT NULL,
+  limit_px TEXT NOT NULL,
+  qty TEXT NOT NULL,
+  stop_px TEXT NOT NULL,
+  liq_px TEXT NOT NULL,
+  margin TEXT NOT NULL,
+  fee TEXT NOT NULL,
+  notional TEXT NOT NULL,
+  placed_ts TEXT NOT NULL,
+  placed_ms INTEGER NOT NULL,
+  cycles_waited INTEGER NOT NULL,
+  status TEXT NOT NULL,
+  config_version TEXT NOT NULL,
+  config_hash TEXT NOT NULL
+);
 """
 
 
@@ -302,6 +322,13 @@ _DECISION_ADDS = (
     ("trend_4h", "TEXT NOT NULL DEFAULT ''"),
     ("agree_4h", "INTEGER NOT NULL DEFAULT 0"),
 )
+
+
+def _migrate_trades(conn: sqlite3.Connection) -> None:
+    """Old ledgers recorded fills before maker and taker were distinguished."""
+    have = {str(row[1]) for row in conn.execute("PRAGMA table_info(trades)")}
+    if "liquidity" not in have:
+        conn.execute("ALTER TABLE trades ADD COLUMN liquidity TEXT NOT NULL DEFAULT ''")
 
 
 def _migrate_decisions(conn: sqlite3.Connection) -> None:
@@ -333,6 +360,7 @@ class Ledger:
         self.conn.executescript(SCHEMA)
         _migrate_level_features(self.conn)
         _migrate_decisions(self.conn)
+        _migrate_trades(self.conn)
         self.conn.commit()
 
     def close(self) -> None:
@@ -386,15 +414,15 @@ class Ledger:
             values,
         )
 
-    def insert_trade(self, values: tuple[object, ...]) -> None:
+    def insert_trade(self, values: tuple[object, ...], liquidity: str = "") -> None:
         self.conn.execute(
             """
             INSERT INTO trades (
               ts, ts_ms, config_version, config_hash, variant, coin, side, action,
-              qty, price, fee, notional, reason, realized_pnl
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              qty, price, fee, notional, reason, realized_pnl, liquidity
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            values,
+            (*values, liquidity),
         )
 
     def insert_position(self, values: tuple[object, ...]) -> int:
@@ -591,6 +619,28 @@ class Ledger:
             "SELECT * FROM variant_state WHERE variant = ?",
             (variant,),
         ).fetchone()
+
+    def insert_resting(self, values: tuple[object, ...]) -> int:
+        cur = self.conn.execute(
+            """
+            INSERT INTO resting_orders (
+              variant, coin, side, limit_px, qty, stop_px, liq_px, margin, fee, notional,
+              placed_ts, placed_ms, cycles_waited, status, config_version, config_hash
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            values,
+        )
+        return int(cur.lastrowid)
+
+    def update_resting(self, row_id: int, cycles: int, status: str) -> None:
+        self.conn.execute(
+            """
+            UPDATE resting_orders
+            SET cycles_waited = ?, status = ?
+            WHERE id = ?
+            """,
+            (cycles, status, row_id),
+        )
 
     def open_position_rows(self, variant: int | str) -> list[sqlite3.Row]:
         return self.query(

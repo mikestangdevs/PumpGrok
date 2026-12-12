@@ -34,15 +34,29 @@ from .liquidations import (
     parse_contract,
 )
 from .macro import apply_macro, skip_reason
+from .maker import (
+    CANCELLED,
+    MAKER,
+    RESTING,
+    TAKER,
+    RestingOrder,
+    load_resting,
+    order_plan,
+    touch_limit,
+    traded_through,
+)
 from .margin import liquidation_price
 from .models import (
     CONFIRM_VARIANT,
+    MAKER_VARIANT,
     WIDE_VARIANT,
+    XSMOM_VARIANT,
     Assessment,
     Asset,
     Book,
     Candle,
     Level,
+    Plan,
     Position,
 )
 from .parse import (
@@ -79,6 +93,16 @@ from .whales import (
     next_poll,
     positions_from_rows,
     replace_address,
+)
+from .xsmom import (
+    bucket_due,
+    bucket_id,
+    flat_cash,
+    leg_notional,
+    plan_leg,
+    same_membership,
+    select_sides,
+    trailing_return,
 )
 
 log = logging.getLogger("hlpaper")
@@ -119,12 +143,16 @@ class App:
     clusters: dict[str, Decimal | None] = field(default_factory=dict)
     liq_families: dict[str, tuple[Decimal, int]] = field(default_factory=dict)
     paths: dict[tuple[str, str, int], tuple[Decimal, Decimal]] = field(default_factory=dict)
+    resting: dict[tuple[int, str], RestingOrder] = field(default_factory=dict)
+    xsmom_due: bool = False
 
 
 def boot(cfg: Settings, source: Source, ledger: Ledger, kill_path: Path) -> App:
     app = App(cfg=cfg, source=source, ledger=ledger, books={}, kill_path=kill_path)
     app.books = load_books(ledger, cfg)
     app.research = load_research(ledger, cfg)
+    app.resting = load_resting(ledger)
+    _sync_reserved(app)
     _restore(app)
     note_config_hash(ledger, cfg.config_version, cfg.config_hash)
     return app
@@ -226,7 +254,47 @@ def load_research(ledger: Ledger, cfg: Settings) -> dict[str, Book]:
             trail_multiple,
             trail_arm,
         )
+    books["xsmom"] = _xsmom_book(ledger, cfg)
+    books["maker"] = _maker_book(ledger, cfg)
     return books
+
+
+def _xsmom_book(ledger: Ledger, cfg: Settings) -> Book:
+    book = _special_book(ledger, cfg, "xsmom", XSMOM_VARIANT, cfg.xsmom_leverage, False)
+    book.signal_entries = False
+    book.signal_exits = False
+    book.trail = False
+    return book
+
+
+def _maker_book(ledger: Ledger, cfg: Settings) -> Book:
+    book = _special_book(ledger, cfg, "maker", MAKER_VARIANT, cfg.maker_leverage, True)
+    book.maker_first = True
+    book.allow_same_side_replace = cfg.maker_allow_same_side_replace
+    book.trail_multiple = cfg.trail_atr_multiple
+    book.trail_arm = cfg.trail_arm_atr
+    return book
+
+
+def _special_book(
+    ledger: Ledger,
+    cfg: Settings,
+    tag: str,
+    book_id: int,
+    leverage: int,
+    trail: bool,
+) -> Book:
+    row = ledger.variant_row(book_id)
+    positions = ledger.open_position_rows(book_id)
+    if row is None:
+        book = _research_fresh(tag, book_id, leverage, None, ZERO, ZERO, False, cfg.starting_equity)
+    else:
+        book = _hydrate(leverage, tag, tag, book_id, None, trail, False, row, positions)
+    book.trail = trail
+    book.strategy = tag
+    book.tag = tag
+    book.book_id = book_id
+    return book
 
 
 def each_book(app: App) -> list[Book]:
@@ -288,6 +356,7 @@ def run_loop(app: App, duration_s: int, stop: Callable[[], bool]) -> None:
 def run_cycle(app: App, now: datetime) -> None:
     now_ms = int(now.timestamp() * 1000)
     ts = now.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    app.xsmom_due = _xsmom_due(app, now_ms)
     log.info("cycle ts=%s", ts)
     try:
         assets, missing = _load_universe(app)
@@ -437,7 +506,7 @@ def _coin_states(
         bids: tuple[Level, ...] = ()
         asks: tuple[Level, ...] = ()
         book_ok = False
-        if view.entry in ("long", "short") or _held(app, asset.name):
+        if _needs_book(app, asset.name, view.entry):
             parsed = _fetch_book(app, asset.name)
             if parsed is None:
                 log.warning("book unavailable coin=%s", asset.name)
@@ -488,7 +557,8 @@ def _refresh_candles(app: App, coin: str, now_ms: int) -> list[Candle] | None:
     if existing:
         start = existing[-1].t - 5 * 3_600_000
     else:
-        start = now_ms - (app.cfg.range_days + 3) * 86_400_000
+        span_days = max(app.cfg.range_days + 3, app.cfg.xsmom_lookback_days + 2)
+        start = now_ms - span_days * 86_400_000
     try:
         payload = app.source.info(
             {
@@ -503,7 +573,8 @@ def _refresh_candles(app: App, coin: str, now_ms: int) -> list[Candle] | None:
     for candle in fresh:
         merged[candle.t] = candle
     ordered = [merged[key] for key in sorted(merged)]
-    app.candles[coin] = ordered[-500:]
+    keep = max(500, app.cfg.xsmom_lookback_days * 24 + 48)
+    app.candles[coin] = ordered[-keep:]
     return app.candles[coin]
 
 
@@ -516,6 +587,19 @@ def _fetch_book(app: App, coin: str) -> tuple[tuple[Level, ...], tuple[Level, ..
 
 def _held(app: App, coin: str) -> bool:
     return any(coin in book.positions for book in each_book(app))
+
+
+def _needs_book(app: App, coin: str, entry: str) -> bool:
+    if entry in ("long", "short") or _held(app, coin) or app.xsmom_due:
+        return True
+    return any(order.coin == coin for order in app.resting.values())
+
+
+def _xsmom_due(app: App, now_ms: int) -> bool:
+    raw = app.ledger.meta_get("xsmom_bucket")
+    last = int(raw) if raw is not None else None
+    pending = app.ledger.meta_get("xsmom_pending") == "1"
+    return bucket_due(last, pending, now_ms, app.cfg.xsmom_rebalance_hours)
 
 
 def _record_filter(
@@ -595,6 +679,9 @@ def _funding_and_exits(app: App, states: list[CoinState], now_ms: int, ts: str) 
             if pos is None:
                 continue
             _charge_funding(app, book, pos, state, now_ms, ts)
+            if not book.signal_exits:
+                _liquidation_only(app, book, pos, state, now_ms, ts)
+                continue
             if _refresh_liq(pos, state.asset):
                 # Status reads liq_px from the ledger. Funding writes that column
                 # before this refresh, so persist the entry price on the same cycle.
@@ -705,6 +792,22 @@ def _touch_position(app: App, pos: Position) -> None:
     )
 
 
+def _liquidation_only(
+    app: App,
+    book: Book,
+    pos: Position,
+    state: CoinState,
+    now_ms: int,
+    ts: str,
+) -> None:
+    """Momentum legs leave on liquidation, margin, rebalance, or the kill file."""
+    breached = margin_breached(pos, state.asset.mark, state.asset.tiers)
+    mark = state.asset.mark
+    hit = (pos.side == 1 and mark <= pos.liq) or (pos.side == -1 and mark >= pos.liq)
+    if breached or hit:
+        _close(app, book, state, pos, "liquidation", now_ms, ts, force=True)
+
+
 def _close(
     app: App,
     book: Book,
@@ -793,6 +896,7 @@ def _halts(app: App, marks: dict[str, Decimal], now: datetime, kill: bool) -> No
 
 
 def _flatten(app: App, states: list[CoinState], now_ms: int, ts: str) -> None:
+    _cancel_resting(app, "kill", now_ms, ts)
     by_name = {state.asset.name: state for state in states}
     for book in each_book(app):
         for coin in list(book.positions):
@@ -813,10 +917,12 @@ def _entries(
     ts: str,
     marks: dict[str, Decimal],
 ) -> None:
+    _resolve_resting(app, states, now_ms, ts, marks)
     by_name = {state.asset.name: state for state in states}
     for state in states:
         for book in each_book(app):
-            _one_entry(app, book, state, now_ms, ts, marks, by_name)
+            _route_entry(app, book, state, now_ms, ts, marks, by_name)
+    _rebalance_xsmom(app, states, now_ms, ts, marks)
 
 
 def _release_stale(app: App, states: list[CoinState], now_ms: int, ts: str) -> None:
@@ -826,6 +932,8 @@ def _release_stale(app: App, states: list[CoinState], now_ms: int, ts: str) -> N
     hold_ms = app.cfg.max_hold_hours * 3_600_000
     by_name = {state.asset.name: state for state in states}
     for book in each_book(app):
+        if not book.signal_exits:
+            continue
         for coin in list(book.positions):
             state = by_name.get(coin)
             pos = book.positions.get(coin)
@@ -833,6 +941,38 @@ def _release_stale(app: App, states: list[CoinState], now_ms: int, ts: str) -> N
                 continue
             if is_stale(pos, state.view.trend, state.asset.mark, now_ms, hold_ms):
                 _close(app, book, state, pos, "stale", now_ms, ts, force=True)
+
+
+def _route_entry(
+    app: App,
+    book: Book,
+    state: CoinState,
+    now_ms: int,
+    ts: str,
+    marks: dict[str, Decimal],
+    by_name: dict[str, CoinState],
+) -> None:
+    if not book.signal_entries:
+        return
+    if book.maker_first:
+        _enter_maker(app, book, state, now_ms, ts, marks, by_name)
+        return
+    _one_entry(app, book, state, now_ms, ts, marks, by_name)
+
+
+def _enter_maker(
+    app: App,
+    book: Book,
+    state: CoinState,
+    now_ms: int,
+    ts: str,
+    marks: dict[str, Decimal],
+    by_name: dict[str, CoinState],
+) -> None:
+    side = _gated_side(app, book, state, now_ms, ts, marks, by_name)
+    if side is None:
+        return
+    _place_maker(app, book, state, side, now_ms, ts, marks)
 
 
 def _one_entry(
@@ -844,26 +984,61 @@ def _one_entry(
     marks: dict[str, Decimal],
     by_name: dict[str, CoinState],
 ) -> None:
-    variant = book.variant_key()
-    if state.view.entry not in ("long", "short"):
-        _action(app, variant, state.asset.name, "skip", skip_reason(state.view), ts, now_ms)
+    side = _gated_side(app, book, state, now_ms, ts, marks, by_name)
+    if side is None:
         return
+    _open_taker(app, book, state, side, now_ms, ts, marks, "entry", "")
+
+
+def _gated_side(
+    app: App,
+    book: Book,
+    state: CoinState,
+    now_ms: int,
+    ts: str,
+    marks: dict[str, Decimal],
+    by_name: dict[str, CoinState],
+) -> int | None:
+    variant = book.variant_key()
+    coin = state.asset.name
+    if state.view.entry not in ("long", "short"):
+        _action(app, variant, coin, "skip", skip_reason(state.view), ts, now_ms)
+        return None
     confirm = _confirm_skip(book, state)
     if confirm:
-        _action(app, variant, state.asset.name, "skip", confirm, ts, now_ms)
-        return
+        _action(app, variant, coin, "skip", confirm, ts, now_ms)
+        return None
     side = 1 if state.view.entry == "long" else -1
-    blocked = _entry_blocked(app, book, state.asset.name, side)
+    blocked = _entry_blocked(app, book, coin, side)
     if blocked in ("max_positions", "side_cap"):
         freed = _free_slot(app, book, state, side, now_ms, ts, marks, by_name)
         if freed:
-            blocked = _entry_blocked(app, book, state.asset.name, side)
+            blocked = _entry_blocked(app, book, coin, side)
     if blocked:
-        _action(app, variant, state.asset.name, "skip", blocked, ts, now_ms)
-        return
+        _action(app, variant, coin, "skip", blocked, ts, now_ms)
+        return None
     if not state.book_ok:
-        _action(app, variant, state.asset.name, "skip", "empty_book", ts, now_ms)
-        return
+        _action(app, variant, coin, "skip", "empty_book", ts, now_ms)
+        return None
+    pending = _pending_block(app, book, coin, side)
+    if pending:
+        _action(app, variant, coin, "skip", pending, ts, now_ms)
+        return None
+    return side
+
+
+def _open_taker(
+    app: App,
+    book: Book,
+    state: CoinState,
+    side: int,
+    now_ms: int,
+    ts: str,
+    marks: dict[str, Decimal],
+    reason: str,
+    liquidity: str,
+) -> bool:
+    variant = book.variant_key()
     levels = state.asks if side == 1 else state.bids
     atr_value = state.view.atr if state.view.atr is not None else ZERO
     plan, why = plan_entry(
@@ -880,44 +1055,64 @@ def _one_entry(
     )
     if plan is None:
         _action(app, variant, state.asset.name, "skip", why, ts, now_ms)
-        return
+        return False
     plan, why = _apply_level_stop(app, book, state, side, plan)
     if plan is None:
         _action(app, variant, state.asset.name, "skip", why, ts, now_ms)
-        return
+        return False
     if _blocked_into_level(app, state, side, plan.vwap):
         _action(app, variant, state.asset.name, "skip", "into_level", ts, now_ms)
-        return
+        return False
+    _commit_open(app, book, state.asset.name, side, plan, reason, liquidity, ts, now_ms)
+    return True
+
+
+def _commit_open(
+    app: App,
+    book: Book,
+    coin: str,
+    side: int,
+    plan: Plan,
+    reason: str,
+    liquidity: str,
+    ts: str,
+    now_ms: int,
+    *,
+    cash_reserved: bool = False,
+) -> None:
+    variant = book.variant_key()
     pos = open_position(
         book,
         plan,
-        state.asset.name,
+        coin,
         side,
         ts,
         now_ms,
         now_ms // 3_600_000,
         app.cfg.config_version,
         app.cfg.config_hash,
+        cash_reserved=cash_reserved,
     )
     pos.row_id = app.ledger.insert_position(_position_values(variant, pos))
     _trade(
         app,
         variant,
-        state.asset.name,
+        coin,
         "long" if side == 1 else "short",
         "open",
         plan,
         plan.fee,
-        "entry",
+        reason,
         ZERO,
         ts,
         now_ms,
+        liquidity,
     )
-    _action(app, variant, state.asset.name, "open", "entry", ts, now_ms)
+    _action(app, variant, coin, "open", reason, ts, now_ms)
     log.info(
         "fill variant=%s coin=%s action=open side=%s qty=%s vwap=%s stop=%s liq=%s fee=%s",
         variant,
-        state.asset.name,
+        coin,
         "long" if side == 1 else "short",
         s(plan.qty),
         s(plan.vwap),
@@ -925,6 +1120,395 @@ def _one_entry(
         s(plan.liq),
         s(plan.fee),
     )
+
+
+def _pending_block(app: App, book: Book, coin: str, side: int) -> str:
+    if not book.maker_first:
+        return ""
+    orders = [order for order in app.resting.values() if order.variant == book.variant_key()]
+    if any(order.coin == coin for order in orders):
+        return "resting"
+    if len(book.positions) + len(orders) >= app.cfg.max_open_positions:
+        return "max_positions"
+    if app.cfg.max_per_side > 0:
+        same = sum(1 for pos in book.positions.values() if pos.side == side)
+        same += sum(1 for order in orders if order.side == side)
+        if same >= app.cfg.max_per_side:
+            return "side_cap"
+    return ""
+
+
+def _place_maker(
+    app: App,
+    book: Book,
+    state: CoinState,
+    side: int,
+    now_ms: int,
+    ts: str,
+    marks: dict[str, Decimal],
+) -> None:
+    limit = touch_limit(side, state.bids, state.asks)
+    variant = book.variant_key()
+    if limit is None:
+        _action(app, variant, state.asset.name, "skip", "empty_book", ts, now_ms)
+        return
+    plan = _maker_plan(app, book, state, side, limit, marks, ts, now_ms)
+    if plan is None:
+        return
+    book.cash -= plan.margin + plan.fee
+    side_name = "long" if side == 1 else "short"
+    row_id = app.ledger.insert_resting(
+        (
+            variant,
+            state.asset.name,
+            side_name,
+            s(plan.vwap),
+            s(plan.qty),
+            s(plan.stop),
+            s(plan.liq),
+            s(plan.margin),
+            s(plan.fee),
+            s(plan.notional),
+            ts,
+            now_ms,
+            0,
+            RESTING,
+            app.cfg.config_version,
+            app.cfg.config_hash,
+        )
+    )
+    app.resting[(variant, state.asset.name)] = RestingOrder(
+        row_id=row_id,
+        variant=variant,
+        coin=state.asset.name,
+        side=side,
+        limit_px=plan.vwap,
+        qty=plan.qty,
+        stop=plan.stop,
+        liq=plan.liq,
+        margin=plan.margin,
+        fee=plan.fee,
+        notional=plan.notional,
+        placed_ms=now_ms,
+        cycles_waited=0,
+    )
+    _sync_reserved(app)
+    _action(app, variant, state.asset.name, "resting", MAKER, ts, now_ms)
+
+
+def _maker_plan(
+    app: App,
+    book: Book,
+    state: CoinState,
+    side: int,
+    limit: Decimal,
+    marks: dict[str, Decimal],
+    ts: str,
+    now_ms: int,
+) -> Plan | None:
+    levels = (Level(limit, Decimal("1000000000")),)
+    atr_value = state.view.atr if state.view.atr is not None else ZERO
+    planned, why = plan_entry(
+        side=side,
+        equity=book_equity(book, marks),
+        cash=book.cash,
+        atr_value=atr_value,
+        tiers=state.asset.tiers,
+        leverage=book.leverage,
+        sz_decimals=state.asset.sz_decimals,
+        levels=levels,
+        cfg=app.cfg,
+        stop_atr_multiple=book.stop_multiple,
+        fee_rate=app.cfg.maker_rate,
+    )
+    variant = book.variant_key()
+    if planned is None:
+        _action(app, variant, state.asset.name, "skip", why, ts, now_ms)
+        return None
+    adjusted, why = _apply_level_stop(app, book, state, side, planned)
+    if not isinstance(adjusted, Plan):
+        _action(app, variant, state.asset.name, "skip", why, ts, now_ms)
+        return None
+    if _blocked_into_level(app, state, side, adjusted.vwap):
+        _action(app, variant, state.asset.name, "skip", "into_level", ts, now_ms)
+        return None
+    return adjusted
+
+
+def _resolve_resting(
+    app: App,
+    states: list[CoinState],
+    now_ms: int,
+    ts: str,
+    marks: dict[str, Decimal],
+) -> None:
+    by_name = {state.asset.name: state for state in states}
+    for order in list(app.resting.values()):
+        _resolve_one(app, order, by_name, now_ms, ts, marks)
+
+
+def _resolve_one(
+    app: App,
+    order: RestingOrder,
+    by_name: dict[str, CoinState],
+    now_ms: int,
+    ts: str,
+    marks: dict[str, Decimal],
+) -> None:
+    book = _book_for(app, order.variant)
+    state = by_name.get(order.coin)
+    if book is None or state is None or not state.book_ok:
+        return
+    if book.halt_reason or not _maker_signal_live(state, order.side):
+        reason = "maker_halt" if book.halt_reason else "maker_signal"
+        _drop_order(app, book, order, reason, ts, now_ms)
+        return
+    order.cycles_waited += 1
+    app.ledger.update_resting(order.row_id, order.cycles_waited, RESTING)
+    if _order_through(order, state):
+        _fill_resting(app, book, state, order, ts, now_ms)
+        return
+    if order.cycles_waited >= app.cfg.maker_timeout_cycles:
+        _timeout_order(app, book, state, order, now_ms, ts, marks)
+
+
+def _order_through(order: RestingOrder, state: CoinState) -> bool:
+    bid = state.bids[0].px if state.bids else state.asset.mark
+    ask = state.asks[0].px if state.asks else state.asset.mark
+    return traded_through(order.side, order.limit_px, state.asset.mark, bid, ask)
+
+
+def _maker_signal_live(state: CoinState, side: int) -> bool:
+    if "liq_freeze" in state.view.reasons or "macro_freeze" in state.view.reasons:
+        return False
+    wanted = "long" if side == 1 else "short"
+    return state.view.entry == wanted
+
+
+def _fill_resting(
+    app: App,
+    book: Book,
+    state: CoinState,
+    order: RestingOrder,
+    ts: str,
+    now_ms: int,
+) -> None:
+    _forget_order(app, order, "filled")
+    _sync_reserved(app)
+    _commit_open(
+        app,
+        book,
+        order.coin,
+        order.side,
+        order_plan(order),
+        MAKER,
+        MAKER,
+        ts,
+        now_ms,
+        cash_reserved=True,
+    )
+
+
+def _timeout_order(
+    app: App,
+    book: Book,
+    state: CoinState,
+    order: RestingOrder,
+    now_ms: int,
+    ts: str,
+    marks: dict[str, Decimal],
+) -> None:
+    _release_order_cash(book, order)
+    if not app.cfg.maker_timeout_taker:
+        _forget_order(app, order, CANCELLED)
+        _sync_reserved(app)
+        _action(app, order.variant, order.coin, "cancel", "maker_timeout", ts, now_ms)
+        return
+    _forget_order(app, order, TAKER)
+    _sync_reserved(app)
+    _open_taker(app, book, state, order.side, now_ms, ts, marks, "maker_taker", TAKER)
+
+
+def _drop_order(
+    app: App,
+    book: Book,
+    order: RestingOrder,
+    reason: str,
+    ts: str,
+    now_ms: int,
+) -> None:
+    _release_order_cash(book, order)
+    _forget_order(app, order, CANCELLED)
+    _sync_reserved(app)
+    _action(app, order.variant, order.coin, "cancel", reason, ts, now_ms)
+
+
+def _cancel_resting(app: App, reason: str, now_ms: int, ts: str) -> None:
+    for order in list(app.resting.values()):
+        book = _book_for(app, order.variant)
+        if book is None:
+            continue
+        _drop_order(app, book, order, reason, ts, now_ms)
+
+
+def _release_order_cash(book: Book, order: RestingOrder) -> None:
+    book.cash += order.margin + order.fee
+
+
+def _sync_reserved(app: App) -> None:
+    """Locked maker margin is still equity. Cash alone would look like a loss."""
+    for book in each_book(app):
+        locked = ZERO
+        for order in app.resting.values():
+            if order.variant == book.variant_key():
+                locked += order.margin + order.fee
+        book.reserved = locked
+
+
+def _forget_order(app: App, order: RestingOrder, status: str) -> None:
+    app.resting.pop((order.variant, order.coin), None)
+    app.ledger.update_resting(order.row_id, order.cycles_waited, status)
+
+
+def _book_for(app: App, variant: int) -> Book | None:
+    for book in each_book(app):
+        if book.variant_key() == variant:
+            return book
+    return None
+
+
+def _rebalance_xsmom(
+    app: App,
+    states: list[CoinState],
+    now_ms: int,
+    ts: str,
+    marks: dict[str, Decimal],
+) -> None:
+    book = app.research.get("xsmom")
+    if book is None or not book.entries_enabled or not app.xsmom_due or book.halt_reason:
+        return
+    frozen = _freeze_token(states)
+    if frozen:
+        app.ledger.meta_set("xsmom_pending", "1")
+        reason = skip_reason(states[0].view) if states else frozen
+        _action(app, book.variant_key(), "*", "skip", reason, ts, now_ms)
+        return
+    chosen = _xsmom_choice(app, states, now_ms)
+    if chosen is None:
+        _stamp_xsmom(app, now_ms)
+        _action(app, book.variant_key(), "*", "skip", "xsmom_thin", ts, now_ms)
+        return
+    longs, shorts = chosen
+    if same_membership(book.positions, longs, shorts):
+        _stamp_xsmom(app, now_ms)
+        return
+    plans = _xsmom_plans(app, book, states, longs, shorts, marks)
+    if plans is None:
+        app.ledger.meta_set("xsmom_pending", "1")
+        _action(app, book.variant_key(), "*", "skip", "xsmom_unfilled", ts, now_ms)
+        return
+    if not _flatten_book(app, book, states, now_ms, ts):
+        app.ledger.meta_set("xsmom_pending", "1")
+        return
+    for coin, side, plan in plans:
+        _commit_open(app, book, coin, side, plan, "xsmom", TAKER, ts, now_ms)
+    _stamp_xsmom(app, now_ms)
+
+
+def _xsmom_choice(
+    app: App,
+    states: list[CoinState],
+    now_ms: int,
+) -> tuple[tuple[str, ...], tuple[str, ...]] | None:
+    returns: dict[str, Decimal] = {}
+    lookback = app.cfg.xsmom_lookback_days * 24
+    for state in states:
+        ret = trailing_return(state.candles, now_ms, lookback, app.cfg.xsmom_min_bars)
+        if ret is not None:
+            returns[state.asset.name] = ret
+    return select_sides(returns, app.cfg.xsmom_top_k, app.cfg.xsmom_bottom_k)
+
+
+def _xsmom_plans(
+    app: App,
+    book: Book,
+    states: list[CoinState],
+    longs: tuple[str, ...],
+    shorts: tuple[str, ...],
+    marks: dict[str, Decimal],
+) -> list[tuple[str, int, Plan]] | None:
+    equity = book_equity(book, marks)
+    available = flat_cash(book, marks, app.cfg.taker_rate)
+    by_name = {state.asset.name: state for state in states}
+    spent = ZERO
+    planned: list[tuple[str, int, Plan]] = []
+    for coin, side, width in _xsmom_names(longs, shorts):
+        state = by_name.get(coin)
+        if state is None or not state.book_ok:
+            return None
+        levels = state.asks if side == 1 else state.bids
+        notional = leg_notional(equity, app.cfg.xsmom_side_fraction, width)
+        plan, _why = plan_leg(
+            side=side,
+            notional=notional,
+            levels=levels,
+            sz_decimals=state.asset.sz_decimals,
+            leverage=book.leverage,
+            tiers=state.asset.tiers,
+            cash=available - spent,
+            taker_rate=app.cfg.taker_rate,
+            max_slippage_bps=app.cfg.max_slippage_bps,
+            min_fill_ratio=app.cfg.min_fill_ratio,
+        )
+        if plan is None:
+            return None
+        spent += plan.margin + plan.fee
+        planned.append((coin, side, plan))
+    return planned
+
+
+def _xsmom_names(
+    longs: tuple[str, ...],
+    shorts: tuple[str, ...],
+) -> list[tuple[str, int, int]]:
+    rows = [(coin, 1, len(longs)) for coin in longs]
+    rows.extend((coin, -1, len(shorts)) for coin in shorts)
+    return rows
+
+
+def _flatten_book(
+    app: App,
+    book: Book,
+    states: list[CoinState],
+    now_ms: int,
+    ts: str,
+) -> bool:
+    by_name = {state.asset.name: state for state in states}
+    for coin in list(book.positions):
+        state = by_name.get(coin)
+        pos = book.positions.get(coin)
+        if state is None or pos is None or not state.book_ok:
+            return False
+        _close(app, book, state, pos, "rebalance", now_ms, ts, force=True)
+        if coin in book.positions:
+            return False
+    return True
+
+
+def _freeze_token(states: list[CoinState]) -> str:
+    if not states:
+        return "no_market"
+    reasons = states[0].view.reasons
+    if "liq_freeze" in reasons:
+        return "liq_freeze"
+    if "macro_freeze" in reasons:
+        return "macro_freeze"
+    return ""
+
+
+def _stamp_xsmom(app: App, now_ms: int) -> None:
+    app.ledger.meta_set("xsmom_bucket", str(bucket_id(now_ms, app.cfg.xsmom_rebalance_hours)))
+    app.ledger.meta_set("xsmom_pending", "0")
 
 
 def _confirm_skip(book: Book, state: CoinState) -> str:
@@ -1078,6 +1662,7 @@ def _free_slot(
         max_per_side=app.cfg.max_per_side,
         max_hold_ms=hold_ms,
         replace_flat=app.cfg.replace_flat,
+        allow_same_side_replace=book.allow_same_side_replace,
     )
     if chosen is None:
         return False
@@ -1181,6 +1766,7 @@ def _trade(
     realized: Decimal,
     ts: str,
     now_ms: int,
+    liquidity: str = "",
 ) -> None:
     app.ledger.insert_trade(
         (
@@ -1198,7 +1784,8 @@ def _trade(
             s(walked.notional),
             reason,
             s(realized),
-        )
+        ),
+        liquidity=liquidity,
     )
 
 

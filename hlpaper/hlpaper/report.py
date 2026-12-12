@@ -11,7 +11,7 @@ from .config import Settings
 from .decimals import ZERO, d, s
 from .ledger import Ledger
 from .macro import status_lines
-from .models import CONFIRM_VARIANT, WIDE_VARIANT
+from .models import CONFIRM_VARIANT, MAKER_VARIANT, WIDE_VARIANT, XSMOM_VARIANT
 
 _US_NOTE = (
     "Hyperliquid's terms likely exclude US persons. Any live step needs a separate "
@@ -26,9 +26,12 @@ def doctor_text(cfg: Settings, kill_file: Path) -> str:
         f"config_hash: {cfg.config_hash}",
         "mode: paper",
         f"taker_rate: {s(cfg.taker_rate)}",
+        f"maker_rate: {s(cfg.maker_rate)}",
         f"fee_source: {cfg.fee_source}",
         f"universe: {', '.join(cfg.universe)}",
         f"leverages: {levers}",
+        "active_books: 3x, wide, 4h, xsmom, maker_3x",
+        "retired_books: 5x, 10x",
         f"starting_equity_usd: {s(cfg.starting_equity)}",
         f"kill_file: {'present' if kill_file.is_file() else 'absent'}",
         "levels_orders: off",
@@ -63,6 +66,8 @@ def render_report(ledger: Ledger, cfg: Settings) -> str:
     for key, label in _book_labels(cfg, ledger):
         lines.extend(_variant_section(ledger, cfg, key, label))
         lines.append("")
+    lines.extend(_exposure_lines(ledger))
+    lines.append("")
     lines.extend(_whale_section(ledger, cfg))
     lines.append("")
     lines.extend(_level_section(ledger, cfg))
@@ -97,6 +102,7 @@ def render_status(
         lines.append(f"  unrealized_pnl_usd: {s(unreal)}")
         lines.append(f"  halt: {halt or 'clear'}")
         lines.append("  open_positions: " + (positions or "none"))
+    lines.extend(_exposure_lines(ledger))
     lines.append(f"today_trades: {total_today}")
     lines.append(f"realized_pnl_usd: {s(total_realized)}")
     lines.append(f"unrealized_pnl_usd: {s(total_unreal)}")
@@ -110,6 +116,8 @@ def _book_labels(cfg: Settings, ledger: Ledger | None = None) -> list[tuple[int 
     rows: list[tuple[int | str, str]] = [(lev, f"variant {lev}x isolated") for lev in cfg.leverages]
     rows.append((WIDE_VARIANT, f"variant wide {cfg.wide_leverage}x isolated"))
     rows.append((CONFIRM_VARIANT, f"variant 4h {cfg.confirm_leverage}x isolated"))
+    rows.append((XSMOM_VARIANT, "variant xsmom dollar-neutral"))
+    rows.append((MAKER_VARIANT, f"variant maker {cfg.maker_leverage}x isolated"))
     if ledger is not None:
         for variant in _retired_variants(ledger, cfg):
             rows.append((variant, f"variant {variant}x retired"))
@@ -203,6 +211,58 @@ def _variant_section(ledger: Ledger, cfg: Settings, leverage: int | str, label: 
     lines.append(f"  halt: {halt or 'clear'}")
     lines.append(f"  span_days: {s(span_days)}")
     lines.extend(_promotion(cfg, len(pnls), expectancy, drawdown, span_days))
+    if leverage == MAKER_VARIANT:
+        lines.extend(_maker_lines(ledger, cfg, leverage))
+    return lines
+
+
+def _maker_lines(ledger: Ledger, cfg: Settings, variant: int) -> list[str]:
+    rows = ledger.query(
+        """
+        SELECT notional, fee, liquidity FROM trades
+        WHERE action = 'open' AND variant = ? AND config_version = ?
+        """,
+        (variant, cfg.config_version),
+    )
+    maker_n = 0
+    taker_n = 0
+    savings = ZERO
+    for row in rows:
+        kind = str(row["liquidity"])
+        if kind == "maker":
+            maker_n += 1
+            savings += d(row["notional"]) * cfg.taker_rate - d(row["fee"])
+        elif kind == "taker":
+            taker_n += 1
+    return [
+        f"  maker_entries: {maker_n}",
+        f"  taker_entries: {taker_n}",
+        f"  maker_fee_savings_usd: {s(savings)}",
+    ]
+
+
+def _exposure_lines(ledger: Ledger) -> list[str]:
+    marks = {
+        str(row["coin"]): d(row["mark"]) for row in ledger.query("SELECT coin, mark FROM marks")
+    }
+    rows = ledger.query("SELECT coin, side, qty, entry_px FROM positions WHERE status = 'open'")
+    by_coin: dict[str, Decimal] = {}
+    for row in rows:
+        mark = marks.get(str(row["coin"]), d(row["entry_px"]))
+        sign = Decimal(1) if row["side"] == "long" else Decimal(-1)
+        coin = str(row["coin"])
+        by_coin[coin] = by_coin.get(coin, ZERO) + sign * d(row["qty"]) * mark
+    net = sum(by_coin.values(), ZERO)
+    gross_long = sum((value for value in by_coin.values() if value > 0), ZERO)
+    gross_short = sum((-value for value in by_coin.values() if value < 0), ZERO)
+    lines = [
+        "cross_book_net_exposure:",
+        f"  net_usd: {s(net)}",
+        f"  gross_long_usd: {s(gross_long)}",
+        f"  gross_short_usd: {s(gross_short)}",
+    ]
+    for coin in sorted(by_coin):
+        lines.append(f"  {coin}: {s(by_coin[coin])}")
     return lines
 
 
