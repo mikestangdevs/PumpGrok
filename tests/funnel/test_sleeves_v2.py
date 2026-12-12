@@ -19,13 +19,21 @@ from pumpgrok.funnel.config import load_funnel_config
 from pumpgrok.funnel.cycle import apply_exit, consider_mark, open_position
 from pumpgrok.funnel.exits import plan_exit
 from pumpgrok.funnel.exits_s1 import breakeven_mid, plan_s1_exit, tp1_done
+from pumpgrok.funnel.fills import sell_fill
 from pumpgrok.funnel.ledger import Ledger
 from pumpgrok.funnel.market_parse import build_facts
 from pumpgrok.funnel.models import Judgement, Mark, TokenFacts, Trade
 from pumpgrok.funnel.phase2 import ct_gate_allows, smart_tiebreak, x_search_status
-from pumpgrok.funnel.promotion_bar import promotion_for
+from pumpgrok.funnel.promotion_bar import promotion_for, sleeve_report
 from pumpgrok.funnel.pullback import classify_pullback
-from pumpgrok.funnel.replay_s1 import ReplayRow, book_stats, render_comparison, simulate_s1
+from pumpgrok.funnel.replay_s1 import (
+    ReplayRow,
+    book_stats,
+    compare_position,
+    render_comparison,
+    run_replay,
+    simulate_s1,
+)
 from pumpgrok.funnel.report import render_report
 from pumpgrok.funnel.session import _halted
 from pumpgrok.funnel.shadow_judge import _post_chat, parse_shadow_json
@@ -557,6 +565,62 @@ def test_phase2_gates_stay_off_until_enabled() -> None:
     )
 
 
+def test_sleeve_report_s0_ignores_legacy_count_versions(tmp_path: Path) -> None:
+    cfg = _cfg(tmp_path)
+    assert cfg.config_version == "2026-12-10-fast-rug"
+    assert "2026-12-05-paper" in cfg.count_versions
+    assert "2026-12-06-paper-measure" in cfg.count_versions
+    day = 86_400_000
+    ledger = Ledger(
+        cfg.ledger_path,
+        config_version=cfg.config_version,
+        count_versions=cfg.count_versions,
+    )
+    try:
+        stamp = "2026-12-12T00:00:00Z"
+        for index, version in enumerate(("2026-12-05-paper", "2026-12-06-paper-measure")):
+            ledger.save_position(
+                _closed(
+                    cfg,
+                    Decimal("100"),
+                    index,
+                    version,
+                    opened_ms=index * 10 * day,
+                    closed_ts=stamp,
+                )
+            )
+        for index in range(2):
+            ledger.save_position(
+                _closed(
+                    cfg,
+                    Decimal("-1"),
+                    10 + index,
+                    cfg.config_version,
+                    opened_ms=(30 + index) * day,
+                    closed_ts=stamp,
+                )
+            )
+        for index in range(4):
+            ledger.save_position(
+                _closed(
+                    cfg,
+                    Decimal("1"),
+                    20 + index,
+                    "2026-12-12-s1-exits-v2",
+                    closed_ts=stamp,
+                )
+            )
+    finally:
+        ledger.close()
+    lines = sleeve_report(cfg)
+    s0 = next(line for line in lines if line.startswith("  s0 "))
+    s1 = next(line for line in lines if line.startswith("  s1 "))
+    assert "closed=2 days=1 " in s0
+    assert "expectancy=-1.00000000" in s0
+    assert "without_top3=n/a" in s0
+    assert s1.endswith("failed=days,closes")
+
+
 def test_promotion_bar_requires_the_full_head_to_head(tmp_path: Path) -> None:
     cfg = _cfg(tmp_path)
     losers = [_closed(cfg, Decimal("-1"), index, "2026-12-12-s1-exits-v2") for index in range(3)]
@@ -590,16 +654,27 @@ def test_promotion_bar_requires_the_full_head_to_head(tmp_path: Path) -> None:
     assert "2026-12-12-s1-exits-v2" in text
 
 
-def _closed(cfg, pnl: Decimal, index: int, version: str):  # type: ignore[no-untyped-def]
+def _closed(  # type: ignore[no-untyped-def]
+    cfg,
+    pnl: Decimal,
+    index: int,
+    version: str,
+    *,
+    opened_ms: int | None = None,
+    closed_ts: str | None = None,
+):
     pos, _trade = open_position(
         _facts(mint=f"{index:032d}"[:32]),
         replace(cfg, config_version=version),
         position_id=f"p{index:06d}",
         ts="t",
-        epoch_ms=1_000 + index,
+        epoch_ms=1_000 + index if opened_ms is None else opened_ms,
     )
     pos.status = "closed"
-    pos.closed_ts = f"2026-12-{12 + index // 50:02d}T00:00:{index % 60:02d}Z"
+    if closed_ts is None:
+        pos.closed_ts = f"2026-12-{12 + index // 50:02d}T00:00:{index % 60:02d}Z"
+    else:
+        pos.closed_ts = closed_ts
     pos.realized_pnl_usd = pnl
     return pos
 
@@ -639,6 +714,145 @@ def test_replay_script_on_a_marked_position(tmp_path: Path) -> None:
     assert completed.returncode == 0, completed.stderr
     assert "S1 exit replay" in completed.stdout
     assert "positions: 1" in completed.stdout
+
+
+def test_replay_stop_uses_protective_mid_once_the_sample_advances() -> None:
+    cfg = load_funnel_config()
+    pos = _pos(cfg, opened_ms=0)
+    marks = [
+        (20_000, pos.entry_price * Decimal("0.95")),
+        (30_000, pos.entry_price * Decimal("0.50")),
+    ]
+    stop = pos.entry_price * (Decimal(1) + cfg.fast_rug_hard_stop_pct)
+    at_stop = sell_fill(
+        pos.tokens_original,
+        stop,
+        pos.cost_usd_original,
+        cfg.fee_bps_per_side,
+        cfg.slippage_bps,
+    )
+    at_wick = sell_fill(
+        pos.tokens_original,
+        pos.entry_price * Decimal("0.50"),
+        pos.cost_usd_original,
+        cfg.fee_bps_per_side,
+        cfg.slippage_bps,
+    )
+    row = compare_position(pos, marks, cfg)
+    assert at_stop.pnl_usd is not None and at_wick.pnl_usd is not None
+    assert at_stop.pnl_usd > at_wick.pnl_usd
+    assert row.s1_pnl == at_stop.pnl_usd
+    assert row.s0_replayed_pnl == at_stop.pnl_usd
+    assert row.end_of_marks is False
+
+
+def test_replay_velocity_stop_works_past_two_minutes() -> None:
+    cfg = load_funnel_config()
+    pos = _pos(cfg, opened_ms=0)
+    marks = [
+        (60_000, pos.entry_price),
+        (120_000, pos.entry_price),
+        (170_000, pos.entry_price * Decimal("0.89")),
+        (175_000, pos.entry_price * Decimal("1.50")),
+    ]
+    stopped = sell_fill(
+        pos.tokens_original,
+        pos.entry_price * Decimal("0.89"),
+        pos.cost_usd_original,
+        cfg.fee_bps_per_side,
+        cfg.slippage_bps,
+    )
+    rally = sell_fill(
+        pos.tokens_original,
+        pos.entry_price * Decimal("1.50"),
+        pos.cost_usd_original,
+        cfg.fee_bps_per_side,
+        cfg.slippage_bps,
+    )
+    row = compare_position(pos, marks, cfg)
+    assert stopped.pnl_usd is not None and rally.pnl_usd is not None
+    assert rally.pnl_usd > 0 > row.s1_pnl
+    assert row.s1_pnl == stopped.pnl_usd
+    assert row.s0_replayed_pnl == stopped.pnl_usd
+    assert row.end_of_marks is False
+
+
+def test_replay_skips_forward_marks_and_reports_the_harness(tmp_path: Path) -> None:
+    cfg = _cfg(tmp_path)
+    current = _shut(cfg, position_id="p000001", mint="A" * 32)
+    forward_only = _shut(cfg, position_id="p000002", mint="B" * 32)
+    legacy = _shut(
+        cfg,
+        position_id="p000003",
+        mint="C" * 32,
+        version="2026-12-05-paper",
+    )
+    ledger = Ledger(
+        cfg.ledger_path,
+        config_version=cfg.config_version,
+        count_versions=cfg.count_versions,
+    )
+    try:
+        for pos in (current, forward_only, legacy):
+            ledger.save_position(pos)
+        for pos in (current, legacy):
+            ledger.add_position_mark(
+                position_id=pos.position_id,
+                mint=pos.mint,
+                ts="t2",
+                poll_ms=60_000,
+                price=pos.entry_price * Decimal("1.05"),
+                latency_ms=1,
+                pair_created_at=None,
+                price_change="",
+            )
+        ledger.schedule_forward(forward_only.mint, forward_only.opened_ms, (3600,))
+        due = ledger.due_forward(forward_only.opened_ms + 3_600_000, 5)
+        assert len(due) == 1
+        ledger.fill_forward(due[0][0], forward_only.entry_price * Decimal("3"), "fwd")
+    finally:
+        ledger.close()
+    code, text = run_replay(["--ledger", str(cfg.ledger_path)])
+    assert code == 0
+    assert "positions: 1" in text.splitlines()
+    assert "skipped_no_position_marks=1" in text.splitlines()
+    assert "end_of_marks=1" in text.splitlines()
+    assert text.splitlines()[4].startswith("S0_actual ")
+    assert text.splitlines()[5].startswith("S0_replayed ")
+    assert text.splitlines()[6].startswith("S1_replayed ")
+    assert _report_field(text, "S0_actual", "realized") == "-4.00000000"
+    assert _report_field(text, "S0_replayed", "realized") != "-4.00000000"
+    code, wider = run_replay(["--ledger", str(cfg.ledger_path), "--include-legacy"])
+    assert code == 0
+    assert "positions: 2" in wider.splitlines()
+    assert "skipped_no_position_marks=1" in wider.splitlines()
+    assert "end_of_marks=2" in wider.splitlines()
+
+
+def _shut(cfg, *, position_id: str, mint: str, version: str | None = None):  # type: ignore[no-untyped-def]
+    used = cfg if version is None else replace(cfg, config_version=version)
+    pos, _trade = open_position(
+        _facts(mint=mint),
+        used,
+        position_id=position_id,
+        ts="t",
+        epoch_ms=1_000,
+    )
+    pos.status = "closed"
+    pos.closed_ts = "2026-12-12T00:00:00Z"
+    pos.realized_pnl_usd = Decimal("-4")
+    pos.tokens_remaining = Decimal(0)
+    return pos
+
+
+def _report_field(text: str, label: str, key: str) -> str:
+    prefix = f"{label} "
+    for line in text.splitlines():
+        if line.startswith(prefix):
+            for part in line.split():
+                if part.startswith(f"{key}="):
+                    return part.split("=", 1)[1]
+    raise AssertionError(label)
 
 
 def test_shadow_router_falls_through_to_grok_and_uses_the_cache(

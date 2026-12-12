@@ -1,0 +1,53 @@
+{
+  "task_id": "s0-sleeve-s1-replay",
+  "bot": "bot-02-risk",
+  "branch": "cursor/bot-02-risk-s0-s1-replay-7798",
+  "approved_by": "human:pending-review",
+  "purpose": "Isolate the S0 sleeve baseline on the current config version and fix the S1 replay harness pricing, sample clock, and position-mark path.",
+  "commands": [
+    {
+      "cmd": "uv run ruff check .",
+      "exit_code": 0,
+      "id": "ruff-check"
+    },
+    {
+      "cmd": "uv run ruff format --check .",
+      "exit_code": 0,
+      "id": "ruff-format"
+    },
+    {
+      "cmd": "uv run mypy src/",
+      "exit_code": 0,
+      "id": "mypy"
+    },
+    {
+      "cmd": "uv run pytest -q tests/funnel/ tests/quant/",
+      "exit_code": 0,
+      "id": "funnel-quant"
+    }
+  ],
+  "claims": [
+    {
+      "claim": "ruff check passes",
+      "evidence_command_index": 0
+    },
+    {
+      "claim": "ruff format check passes",
+      "evidence_command_index": 1
+    },
+    {
+      "claim": "mypy on src passes",
+      "evidence_command_index": 2
+    },
+    {
+      "claim": "funnel and quant pytest suites exit 0",
+      "evidence_command_index": 3
+    }
+  ],
+  "unverified": [
+    "The operator script scripts/replay_s1_exits.py is unchanged in this commit. Wiring it to run_replay, including --include-legacy, is the companion chief change.",
+    "No historical Spark DB replay was executed against a live paper_funnel.sqlite blotter.",
+    "make test (coverage floor) and make audit were not run.",
+    "exits_s1.py strategy parameters, S0 entry thresholds, report.py headline clock pooling, and hlpaper/ were left unchanged."
+  ]
+}

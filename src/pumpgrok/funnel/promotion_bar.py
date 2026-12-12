@@ -4,6 +4,9 @@ A sleeve is eligible when it has at least 14 days and 100 closes, expectancy
 above zero with and without the top 3 trades, realized max drawdown under
 $150 on the $1,000 paper book, and a better expectancy than S0 on the same
 close window.
+
+The s0 line counts only ``cfg.config_version``. The headline go-live clock in
+``report.py`` still pools ``cfg.count_versions``.
 """
 
 from __future__ import annotations
@@ -45,11 +48,11 @@ class Promotion:
 
 
 def sleeve_report(cfg: FunnelConfig) -> list[str]:
-    """ASCII block. Missing ledgers and empty sleeves stay quiet."""
+    """ASCII block. The s0 line counts only ``cfg.config_version``."""
     if not cfg.ledger_path.is_file():
         return []
     lines = ["sleeves:", "  live_trading: off"]
-    baseline = _closed(cfg.ledger_path, cfg.config_version, cfg.count_versions)
+    baseline = _closed(cfg.ledger_path, cfg.config_version, ())
     lines.append(
         _one(
             cfg,
@@ -58,7 +61,7 @@ def sleeve_report(cfg: FunnelConfig) -> list[str]:
             baseline,
             baseline,
             control=True,
-            versions=cfg.count_versions,
+            versions=(),
         )
     )
     for sleeve in cfg.sleeves:
