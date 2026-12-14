@@ -6,8 +6,10 @@ import sqlite3
 from pathlib import Path
 
 from oishadow.buckets import classify
+from oishadow.config import Settings
 from oishadow.parse import ALERT_FIELDS
-from oishadow.timing import entry_open_ms, exit_open_ms, parse_ms, utc_day
+from oishadow.sizing import CapSlot, allocate_cap, tier_usd
+from oishadow.timing import entry_open_ms, exit_open_ms, paper_pnl_usd, parse_ms, utc_day
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS alerts (
@@ -74,8 +76,11 @@ CREATE TABLE IF NOT EXISTS trades (
     net_bps REAL,
     mae_bps REAL,
     funding_complete INTEGER NOT NULL DEFAULT 0,
-    notional_usd REAL NOT NULL,
-    pnl_usd REAL,
+    tier_notional REAL NOT NULL DEFAULT 0,
+    tier_pnl REAL,
+    flat_notional REAL NOT NULL DEFAULT 0,
+    flat_pnl REAL,
+    skip_reason TEXT,
     first_per_coin_day INTEGER NOT NULL DEFAULT 0,
     status TEXT NOT NULL,
     config_version TEXT NOT NULL,
@@ -157,7 +162,7 @@ class Store:
             )
         self.conn.commit()
 
-    def ensure_trades(self, holds: tuple[str, ...], notional: float, version: str) -> int:
+    def ensure_trades(self, cfg: Settings) -> int:
         rows = self.conn.execute(
             """
             SELECT msg_id, ts_utc, symbol, hl_coin, bucket, bucket_reason,
@@ -171,14 +176,15 @@ class Store:
             alert_ts = str(row["ts_utc"])
             entry = entry_open_ms(parse_ms(alert_ts))
             day = utc_day(alert_ts)
-            for hold in holds:
+            for hold in cfg.holds:
                 cursor = self.conn.execute(
                     """
                     INSERT OR IGNORE INTO trades (
                         msg_id, hold, bucket, bucket_reason, hl_coin, symbol, direction,
                         side, alert_ts, alert_day, alert_count, stars, entry_ms, exit_ms,
-                        notional_usd, first_per_coin_day, status, config_version
-                    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                        tier_notional, flat_notional, first_per_coin_day, status,
+                        config_version
+                    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                     """,
                     (
                         int(row["msg_id"]),
@@ -195,16 +201,75 @@ class Store:
                         _opt_int(row["stars"]),
                         entry,
                         exit_open_ms(entry, hold),
-                        notional,
+                        0.0,
+                        cfg.flat_notional_usd,
                         0,
                         "pending",
-                        version,
+                        cfg.config_version,
                     ),
                 )
                 inserted += cursor.rowcount
+        self._apply_caps(cfg)
         self.refresh_first_flags()
         self.conn.commit()
         return inserted
+
+    def _apply_caps(self, cfg: Settings) -> None:
+        rows = self.conn.execute(
+            """
+            SELECT msg_id, hold, bucket, alert_count, stars, entry_ms, exit_ms, alert_ts, net_bps
+            FROM trades
+            """
+        ).fetchall()
+        by_hold: dict[str, list[sqlite3.Row]] = {}
+        for row in rows:
+            by_hold.setdefault(str(row["hold"]), []).append(row)
+        for hold, group in by_hold.items():
+            slots = [
+                CapSlot(
+                    int(row["msg_id"]),
+                    int(row["entry_ms"]),
+                    int(row["exit_ms"]),
+                    str(row["alert_ts"]),
+                    tier_usd(
+                        str(row["bucket"]),
+                        _opt_int(row["alert_count"]),
+                        _opt_int(row["stars"]),
+                        both_usd=cfg.tier_fade_green_both_usd,
+                        single_usd=cfg.tier_fade_green_single_usd,
+                        red_usd=cfg.tier_cont_red_usd,
+                    ),
+                )
+                for row in group
+            ]
+            sized = {item.msg_id: item for item in allocate_cap(slots, cfg.open_notional_cap_usd)}
+            for row in group:
+                decision = sized[int(row["msg_id"])]
+                net = None if row["net_bps"] is None else float(row["net_bps"])
+                tier_pnl = (
+                    0.0
+                    if decision.skip_reason == "cap"
+                    else None
+                    if net is None
+                    else paper_pnl_usd(decision.tier_notional, net)
+                )
+                flat_pnl = None if net is None else paper_pnl_usd(cfg.flat_notional_usd, net)
+                self.conn.execute(
+                    """
+                    UPDATE trades
+                    SET tier_notional=?, tier_pnl=?, flat_notional=?, flat_pnl=?, skip_reason=?
+                    WHERE msg_id=? AND hold=?
+                    """,
+                    (
+                        decision.tier_notional,
+                        tier_pnl,
+                        cfg.flat_notional_usd,
+                        flat_pnl,
+                        decision.skip_reason,
+                        int(row["msg_id"]),
+                        hold,
+                    ),
+                )
 
     def refresh_first_flags(self) -> None:
         rows = self.conn.execute(
@@ -297,13 +362,15 @@ class Store:
         net_bps: float | None,
         mae_bps: float | None,
         funding_complete: int,
-        pnl_usd: float | None,
+        tier_pnl: float | None,
+        flat_pnl: float | None,
     ) -> None:
         self.conn.execute(
             """
             UPDATE trades SET
                 status=?, entry_px=?, exit_px=?, gross_bps=?, funding_bps=?, fee_bps=?,
-                net_funding_bps=?, net_bps=?, mae_bps=?, funding_complete=?, pnl_usd=?
+                net_funding_bps=?, net_bps=?, mae_bps=?, funding_complete=?,
+                tier_pnl=?, flat_pnl=?
             WHERE msg_id=? AND hold=?
             """,
             (
@@ -317,7 +384,8 @@ class Store:
                 net_bps,
                 mae_bps,
                 funding_complete,
-                pnl_usd,
+                tier_pnl,
+                flat_pnl,
                 msg_id,
                 hold,
             ),
@@ -328,7 +396,8 @@ class Store:
             """
             SELECT msg_id, hold, bucket, hl_coin, side, entry_ms, exit_ms, entry_px, exit_px,
                    gross_bps, funding_bps, fee_bps, net_funding_bps, net_bps, mae_bps,
-                   funding_complete, pnl_usd, first_per_coin_day, status
+                   funding_complete, tier_notional, tier_pnl, flat_notional, flat_pnl,
+                   skip_reason, first_per_coin_day, status
             FROM trades ORDER BY msg_id, hold
             """
         ).fetchall()

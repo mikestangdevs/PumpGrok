@@ -73,14 +73,20 @@ def test_rerun_is_idempotent_and_tags_first_per_coin_day(tmp_path) -> None:
         assert row["funding_bps"] > 0
         assert row["net_funding_bps"] == pytest.approx(row["gross_bps"] + row["funding_bps"])
         assert row["net_bps"] == pytest.approx(row["net_funding_bps"] - row["fee_bps"])
-        assert row["pnl_usd"] == pytest.approx(100.0 * row["net_bps"] / 10_000.0)
+        assert row["flat_notional"] == cfg.flat_notional_usd
+        assert row["flat_pnl"] == pytest.approx(row["flat_notional"] * row["net_bps"] / 10_000.0)
+        assert row["skip_reason"] is None
+        assert row["tier_pnl"] == pytest.approx(row["tier_notional"] * row["net_bps"] / 10_000.0)
         assert row["entry_px"] == pytest.approx(100.0)
     assert all(row["first_per_coin_day"] == 1 for row in by_id[100])
     assert all(row["first_per_coin_day"] == 0 for row in by_id[101])
     assert all(row["first_per_coin_day"] == 1 for row in by_id[200])
     assert {row["bucket"] for row in by_id[100]} == {"fade_green"}
+    assert {row["tier_notional"] for row in by_id[100]} == {cfg.tier_fade_green_both_usd}
+    assert {row["tier_notional"] for row in by_id[101]} == {cfg.tier_fade_green_single_usd}
     assert {row["hl_coin"] for row in by_id[100]} == {"kPEPE"}
     assert {row["bucket"] for row in by_id[200]} == {"cont_red"}
+    assert {row["tier_notional"] for row in by_id[200]} == {cfg.tier_cont_red_usd}
     text = render_report(store, cfg)
     assert "fade_green" in text
     assert "cont_red" in text
@@ -97,6 +103,8 @@ def test_status_on_empty_db(tmp_path, capsys) -> None:
     code = main(["--db", str(tmp_path / "empty.sqlite"), "status"])
     assert code == 0
     out = capsys.readouterr().out
-    assert "config_version: 2026-12-14.1" in out
+    assert "config_version: 2026-12-14.2" in out
     assert "alerts: 0" in out
-    assert "paper_pnl_usd: 0.00" in out
+    assert "tier_pnl_usd: 0.00" in out
+    assert "book_equity_4h: 10000.00" in out
+    assert "book_equity_24h: 10000.00" in out

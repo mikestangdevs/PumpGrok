@@ -23,13 +23,13 @@
       "cmd": "cd /workspace && /tmp/oq/bin/python -m pytest oishadow/tests -q -p no:cacheprovider --override-ini=addopts= --tb=line",
       "exit_code": 0,
       "id": "pytest",
-      "log": "24 passed. Parser, buckets, entry/exit timing, funding sign, idempotent rerun, live mode exit 3."
+      "log": "28 passed. Parser, buckets, tiers, cap skip, exit release, flat log, funding sign, idempotent rerun, live mode exit 3."
     },
     {
       "cmd": "cd /workspace && /tmp/oq/bin/python -m oishadow replay --csv /home/ubuntu/.cursor/projects/workspace/uploads/oi_alerts_2026-12-14_4ab9.csv",
       "exit_code": 0,
       "id": "replay",
-      "log": "hl_mapped 875. fade_green 24h n 517 median gross +475.4 net_fund_med +418.0. study_sign median -475.4. cont_red 24h n 85 median +456.7 mean +585.3 hit 65.9."
+      "log": "config 2026-12-14.2. hl_mapped 875. fade_green 24h n 518 median gross +474.6 net_fund_med +416.2 tier_pnl 3336.92 flat_pnl 12933.86 n_skip 457. book_equity_4h 12038.21 book_equity_24h 14534.96. cont_red 24h n 85 median +456.7 mean +585.3 hit 65.9."
     },
     {
       "cmd": "git diff --stat main -- hlpaper",

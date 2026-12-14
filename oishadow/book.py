@@ -58,7 +58,7 @@ def run_once(
         names = market.listed_perps()
     if names is not None:
         store.classify_all(names, cfg.config_version)
-        store.ensure_trades(cfg.holds, cfg.notional_usd, cfg.config_version)
+        store.ensure_trades(cfg)
     if market is not None:
         refresh_market(store, market, now_ms)
     settled = settle_all(store, now_ms, cfg.taker_fee_rate)
@@ -157,7 +157,9 @@ def _settle_row(
     hold = str(row["hold"])
     entry_ms = int(str(row["entry_ms"]))
     exit_ms = int(str(row["exit_ms"]))
-    notional = float(str(row["notional_usd"]))
+    tier_notional = float(str(row["tier_notional"]))
+    flat_notional = float(str(row["flat_notional"]))
+    skipped = row["skip_reason"] == "cap"
     if now_ms < entry_ms:
         return False
     entry_px = opens.get(entry_ms)
@@ -179,7 +181,8 @@ def _settle_row(
             net_bps=None,
             mae_bps=mae,
             funding_complete=0,
-            pnl_usd=None,
+            tier_pnl=0.0 if skipped else None,
+            flat_pnl=None,
         )
         return True
     exit_px = opens.get(exit_ms)
@@ -198,14 +201,17 @@ def _settle_row(
             net_bps=None,
             mae_bps=mae,
             funding_complete=0,
-            pnl_usd=None,
+            tier_pnl=0.0 if skipped else None,
+            flat_pnl=None,
         )
         return True
     return _close(
         store,
         msg_id,
         hold,
-        notional,
+        tier_notional,
+        flat_notional,
+        skipped,
         entry_ms,
         exit_ms,
         entry_px,
@@ -220,7 +226,9 @@ def _close(
     store: Store,
     msg_id: int,
     hold: str,
-    notional: float,
+    tier_notional: float,
+    flat_notional: float,
+    skipped: bool,
     entry_ms: int,
     exit_ms: int,
     entry_px: float,
@@ -236,7 +244,8 @@ def _close(
     funding = None if missing else funding_credit_bps([rates[hour] for hour in hours])
     net_f = None if funding is None else net_funding_bps(gross, funding)
     net = None if funding is None else net_bps(gross, funding, fee)
-    pnl = None if net is None else paper_pnl_usd(notional, net)
+    tier_pnl = 0.0 if skipped else None if net is None else paper_pnl_usd(tier_notional, net)
+    flat_pnl = None if net is None else paper_pnl_usd(flat_notional, net)
     store.update_trade(
         msg_id,
         hold,
@@ -250,7 +259,8 @@ def _close(
         net_bps=net,
         mae_bps=mae,
         funding_complete=0 if funding is None else 1,
-        pnl_usd=pnl,
+        tier_pnl=tier_pnl,
+        flat_pnl=flat_pnl,
     )
     return True
 

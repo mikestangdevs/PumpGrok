@@ -19,7 +19,12 @@ class Settings:
     db_path: Path
     channel_url: str
     poll_seconds: int
-    notional_usd: float
+    book_equity_usd: float
+    open_notional_cap_usd: float
+    flat_notional_usd: float
+    tier_fade_green_both_usd: float
+    tier_fade_green_single_usd: float
+    tier_cont_red_usd: float
     taker_fee_rate: float
     holds: tuple[str, ...]
     info_url: str
@@ -57,6 +62,13 @@ def _read_pairs(text: str) -> tuple[dict[str, str], list[str]]:
     return data, holds
 
 
+def _required(data: dict[str, str], key: str) -> str:
+    value = data.get(key, "")
+    if value == "":
+        raise ValueError(f"{key} is required")
+    return value
+
+
 def _resolve(root: Path, value: str) -> Path:
     path = Path(value)
     if path.is_absolute():
@@ -87,7 +99,12 @@ def load_settings(path: Path | None = None) -> Settings:
         db_path=_resolve(REPO_ROOT, db_value),
         channel_url=channel,
         poll_seconds=int(data.get("poll_seconds", "300")),
-        notional_usd=float(data.get("notional_usd", "100")),
+        book_equity_usd=float(_required(data, "book_equity_usd")),
+        open_notional_cap_usd=float(_required(data, "open_notional_cap_usd")),
+        flat_notional_usd=float(_required(data, "flat_notional_usd")),
+        tier_fade_green_both_usd=float(_required(data, "tier_fade_green_both_usd")),
+        tier_fade_green_single_usd=float(_required(data, "tier_fade_green_single_usd")),
+        tier_cont_red_usd=float(_required(data, "tier_cont_red_usd")),
         taker_fee_rate=float(data.get("taker_fee_rate", "0.00045")),
         holds=tuple(holds),
         info_url=info_url,

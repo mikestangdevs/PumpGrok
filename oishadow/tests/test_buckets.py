@@ -61,9 +61,14 @@ def test_non_alert_and_missing_symbol() -> None:
 
 def test_shipped_config_version_and_db_path() -> None:
     cfg = load_settings()
-    assert cfg.config_version == "2026-12-14.1"
+    assert cfg.config_version == "2026-12-14.2"
     assert cfg.db_path.as_posix().endswith("oishadow/var/oishadow.sqlite")
     assert cfg.poll_seconds == 300
-    assert cfg.notional_usd == 100
+    assert cfg.book_equity_usd == 10_000
+    assert cfg.open_notional_cap_usd == 6_000
+    assert cfg.flat_notional_usd == 1_000
+    assert cfg.tier_fade_green_both_usd == 2_000
+    assert cfg.tier_fade_green_single_usd == 1_000
+    assert cfg.tier_cont_red_usd == 500
     assert cfg.holds == ("4h", "24h")
     assert cfg.taker_fee_rate == 0.00045

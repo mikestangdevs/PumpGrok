@@ -77,7 +77,7 @@ def test_settle_does_not_use_the_in_progress_candle(tmp_path) -> None:
     store = Store(tmp_path / "book.sqlite")
     store.insert_alerts(parse_html(page, "fetched"), cfg.config_version)
     store.classify_all({"LISTA"}, cfg.config_version)
-    store.ensure_trades(("4h",), 100.0, cfg.config_version)
+    store.ensure_trades(cfg)
     store.upsert_candles(
         "LISTA",
         [
