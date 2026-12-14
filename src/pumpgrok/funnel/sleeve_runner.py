@@ -15,9 +15,10 @@ from pumpgrok.funnel.phase2 import ct_gate_allows, smart_tiebreak, x_search_stat
 from pumpgrok.funnel.pullback import classify_pullback
 from pumpgrok.funnel.shadow_judge import ShadowAnswer, current_shadow
 from pumpgrok.funnel.signals import SignalSource
+from pumpgrok.funnel.sleeves import loss_limit_hit
 from pumpgrok.funnel.snapshots import dump_facts, load_facts
 
-__all__ = ["advance_sleeves"]
+__all__ = ["advance_sleeves", "note_sleeve_book"]
 
 log = logging.getLogger("pumpgrok.funnel.sleeves")
 
@@ -39,8 +40,13 @@ async def advance_sleeves(
     now_ms: int,
     kill: bool,
     signal: SignalSource,
+    pool_halted: bool = False,
 ) -> None:
-    """Open S1/S2 books and log S3. Disabled S4/S5 do not trade."""
+    """Open S1/S2 books and log S3. Disabled S4/S5 do not trade.
+
+    A sleeve's own realized day, or a halted baseline day, blocks new entries.
+    Watches already armed stay armed. Exits are not decided here.
+    """
     day = ts[:10]
     try:
         for sleeve in cfg.sleeves:
@@ -55,9 +61,19 @@ async def advance_sleeves(
                 kill=kill,
                 signal=signal,
                 day=day,
+                pool_halted=pool_halted,
             )
         if not kill:
-            await _mark_watches(feed, ledger, cfg, positions, ts=ts, now_ms=now_ms)
+            await _mark_watches(
+                feed,
+                ledger,
+                cfg,
+                positions,
+                ts=ts,
+                now_ms=now_ms,
+                day=day,
+                pool_halted=pool_halted,
+            )
     except Exception as exc:
         log.info("sleeve pass skipped error=%s", type(exc).__name__)
 
@@ -74,14 +90,14 @@ def _one_sleeve(
     kill: bool,
     signal: SignalSource,
     day: str,
+    pool_halted: bool,
 ) -> None:
     if sleeve.entry == "shadow" and sleeve.enabled:
         _log_features(ledger, cfg, sleeve, judgements, signal, ts=ts, now_ms=now_ms)
     if kill or not sleeve.enabled:
         return
-    _save_book(ledger, cfg, sleeve, positions, day, halted=False)
-    if _halted(ledger, cfg, sleeve.config_version, positions, day):
-        _save_book(ledger, cfg, sleeve, positions, day, halted=True)
+    own_halt = note_sleeve_book(ledger, cfg, sleeve, positions, day)
+    if own_halt or pool_halted:
         return
     if sleeve.entry == "immediate":
         _open_passed(ledger, cfg, sleeve, judgements, positions, ts=ts, now_ms=now_ms)
@@ -201,9 +217,13 @@ async def _mark_watches(
     *,
     ts: str,
     now_ms: int,
+    day: str,
+    pool_halted: bool,
 ) -> None:
     for sleeve in cfg.sleeves:
         if not sleeve.enabled or sleeve.entry not in {"pullback", "ct_gated"}:
+            continue
+        if pool_halted or _halted(ledger, cfg, sleeve.config_version, positions, day):
             continue
         for row in ledger.watching(sleeve.config_version):
             await _one_watch(
@@ -396,6 +416,22 @@ def _caller_hits(signal: SignalSource, mint: str) -> str:
     return " ".join(str(name) for name in found)[:200]
 
 
+def note_sleeve_book(
+    ledger: Ledger,
+    cfg: FunnelConfig,
+    sleeve: Sleeve,
+    positions: list[Position],
+    day: str,
+) -> bool:
+    """Store this sleeve's day pnl and whether its own book is halted.
+
+    Does not open a position. A halted baseline day is not written here.
+    """
+    halted = _halted(ledger, cfg, sleeve.config_version, positions, day)
+    _save_book(ledger, cfg, sleeve, positions, day, halted=halted)
+    return halted
+
+
 def _halted(
     ledger: Ledger,
     cfg: FunnelConfig,
@@ -403,13 +439,14 @@ def _halted(
     positions: list[Position],
     day: str,
 ) -> bool:
-    total = ledger.realized_for(day, version) + sum(
+    realized = ledger.realized_for(day, version)
+    if loss_limit_hit(realized, cfg):
+        return True
+    unrealized = sum(
         (unrealized_pnl(pos, cfg) for pos in positions if pos.config_version == version),
         start=Decimal(0),
     )
-    if total <= -cfg.daily_loss_halt_usd:
-        return True
-    return total <= -(cfg.paper_equity_usd * cfg.daily_loss_halt_pct)
+    return loss_limit_hit(realized + unrealized, cfg)
 
 
 def _save_book(

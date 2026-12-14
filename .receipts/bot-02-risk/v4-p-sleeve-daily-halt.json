@@ -1,0 +1,53 @@
+{
+  "task_id": "sleeve-daily-halt",
+  "bot": "bot-02-risk",
+  "branch": "cursor/bot-02-risk-sleeve-daily-halt-9afe",
+  "approved_by": "human:pending-review",
+  "purpose": "Stop S1-S5 from opening new paper entries after a sleeve's own realized daily loss, or while the baseline day is halted. Exits keep running. The flag clears on the next UTC day.",
+  "commands": [
+    {
+      "cmd": "uv run ruff check .",
+      "exit_code": 0,
+      "id": "ruff-check"
+    },
+    {
+      "cmd": "uv run ruff format --check .",
+      "exit_code": 0,
+      "id": "ruff-format"
+    },
+    {
+      "cmd": "uv run mypy src/",
+      "exit_code": 0,
+      "id": "mypy"
+    },
+    {
+      "cmd": "uv run pytest -q tests/funnel/test_sleeve_halt.py tests/funnel/test_sleeves_v2.py tests/funnel/test_paper_funnel.py",
+      "exit_code": 0,
+      "id": "funnel-pytest"
+    }
+  ],
+  "claims": [
+    {
+      "claim": "ruff check passes",
+      "evidence_command_index": 0
+    },
+    {
+      "claim": "ruff format check passes",
+      "evidence_command_index": 1
+    },
+    {
+      "claim": "mypy on src passes",
+      "evidence_command_index": 2
+    },
+    {
+      "claim": "funnel halt, sleeve, and paper-funnel pytest files exit 0",
+      "evidence_command_index": 3
+    }
+  ],
+  "unverified": [
+    "make test exits 1 on this tree for the same three failures and coverage floor already failing on main: funnel/pda.py name sign, four tracked hlpaper receipt json files, and coverage 88 below fail-under 89.9. Those failures are not from this change.",
+    "The backfill was not run against the operator blotter var/paper_funnel.sqlite.",
+    "The paper session process was not restarted.",
+    "S1 exit rules in exits_s1.py and the five S0 entry thresholds were not edited. Exit trade rows are still stamped with the session config version, so the baseline daily sum is unchanged."
+  ]
+}

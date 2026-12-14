@@ -24,7 +24,11 @@ Either source stops new entries and flattens open paper positions on the next po
 touch var/desk/KILLSWITCH
 ```
 
-or start the process with `PUMPGROK_KILLSWITCH=1`. Remove the file and unset the variable to allow entries again. The daily-loss halt (50 USD or 5 percent of paper equity, whichever the config trips) stops new entries and leaves exits running.
+or start the process with `PUMPGROK_KILLSWITCH=1`. Remove the file and unset the variable to allow entries again. The daily-loss halt (50 USD or 5 percent of paper equity, whichever the config trips) stops new entries and leaves exits running. Each enabled sleeve uses that same limit on its own realized UTC day and sets `sleeve_books.halted` for that day. A halted baseline day blocks new entries on every sleeve. Stops on positions that are already open keep running. The next UTC day clears the flag. To write today's flags without waiting for a poll, from the repo root:
+
+```bash
+.venv/bin/python -m pumpgrok.funnel.sleeve_halt --day YYYY-MM-DD
+```
 
 ## systemd
 

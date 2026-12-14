@@ -634,11 +634,20 @@ class Ledger:
         return total
 
     def realized_for(self, day: str, version: str) -> Decimal:
-        """Sell pnl for one sleeve on one UTC day. Other sleeves are not included."""
+        """Sell pnl for one sleeve on one UTC day. Other sleeves are not included.
+
+        The session stamps exit rows with its own config version. The position
+        row carries the sleeve version, so attribution follows the position.
+        """
         rows = self._conn().execute(
             """
-            SELECT pnl_usd FROM trades
-            WHERE side = 'sell' AND ts LIKE ? AND pnl_usd != '' AND config_version = ?
+            SELECT trades.pnl_usd AS pnl_usd
+            FROM trades
+            JOIN positions ON positions.position_id = trades.position_id
+            WHERE trades.side = 'sell'
+              AND trades.ts LIKE ?
+              AND trades.pnl_usd != ''
+              AND positions.config_version = ?
             """,
             (f"{day}%", version),
         )

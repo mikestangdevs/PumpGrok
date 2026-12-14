@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from decimal import Decimal
+
 from pumpgrok.funnel.config import FunnelConfig, counts_version
 from pumpgrok.funnel.models import Position
 
-__all__ = ["is_baseline_position", "sleeve_versions"]
+__all__ = ["is_baseline_position", "loss_limit_hit", "sleeve_versions"]
 
 
 def sleeve_versions(cfg: FunnelConfig) -> frozenset[str]:
@@ -24,3 +26,14 @@ def is_baseline_position(cfg: FunnelConfig, pos: Position) -> bool:
     if not pos.config_version:
         return True
     return counts_version(cfg, pos.config_version)
+
+
+def loss_limit_hit(total: Decimal, cfg: FunnelConfig) -> bool:
+    """True when ``total`` is at or past either configured daily-loss halt.
+
+    S0 and every sleeve share this comparison. The dollar cap and the percent
+    of paper equity are both live. Either one trips.
+    """
+    if total <= -cfg.daily_loss_halt_usd:
+        return True
+    return total <= -(cfg.paper_equity_usd * cfg.daily_loss_halt_pct)

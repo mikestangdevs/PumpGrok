@@ -28,7 +28,7 @@ from pumpgrok.funnel.sellability import SellQuote, TokenFlags, decide_sellabilit
 from pumpgrok.funnel.signal_log import record_signal_calls, update_signal_outcomes
 from pumpgrok.funnel.signals import SignalSource
 from pumpgrok.funnel.sleeve_runner import advance_sleeves
-from pumpgrok.funnel.sleeves import is_baseline_position
+from pumpgrok.funnel.sleeves import is_baseline_position, loss_limit_hit
 from pumpgrok.funnel.smart_wallets import SmartWalletBook, current_wallet_book
 from pumpgrok.replay.clock import Clock
 
@@ -146,6 +146,7 @@ async def run_once(
         now_ms=now_ms,
         kill=kill,
         signal=signal,
+        pool_halted=halted,
     )
     return PollStats(
         discovered=len(discovered),
@@ -820,9 +821,7 @@ def _halted(ledger: Ledger, positions: list[Position], cfg: FunnelConfig, day: s
     total = ledger.realized_on(day) + sum(
         (unrealized_pnl(pos, cfg) for pos in baseline), start=Decimal(0)
     )
-    if total <= -cfg.daily_loss_halt_usd:
-        return True
-    return total <= -(cfg.paper_equity_usd * cfg.daily_loss_halt_pct)
+    return loss_limit_hit(total, cfg)
 
 
 def _due(ledger: Ledger, cfg: FunnelConfig, mint: str, now_ms: int) -> bool:
