@@ -1,0 +1,14 @@
+config_version: "2026-12-14.1"
+db_path: oishadow/var/oishadow.sqlite
+channel_url: https://t.me/s/oi_detector
+poll_seconds: 300
+notional_usd: 100
+taker_fee_rate: 0.00045
+holds:
+  - 4h
+  - 24h
+info_url: https://api.hyperliquid.xyz/info
+request_gap_seconds: 0.2
+info_timeout_seconds: 20
+max_pages: 15
+page_pause_seconds: 0.5

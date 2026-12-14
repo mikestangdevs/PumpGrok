@@ -473,6 +473,10 @@ ownership:
   - pattern: "hlpaper/**"
     owner: bot-02-risk
 
+  # --- oishadow: separate paper-only OI shadow log, no desk runtime --------
+  - pattern: "oishadow/**"
+    owner: bot-02-risk
+
   # --- Always LAST (programming-desk/ownership.yaml:431-433) ---------------
   - pattern: "**/*.proto"
     owner: bot-02-risk
