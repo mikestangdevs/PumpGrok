@@ -1,0 +1,19 @@
+config_version: "2026-12-14.2"
+db_path: oishadow/var/oishadow.sqlite
+channel_url: https://t.me/s/oi_detector
+poll_seconds: 300
+book_equity_usd: 10000
+open_notional_cap_usd: 6000
+flat_notional_usd: 1000
+tier_fade_green_both_usd: 2000
+tier_fade_green_single_usd: 1000
+tier_cont_red_usd: 500
+taker_fee_rate: 0.00045
+holds:
+  - 4h
+  - 24h
+info_url: https://api.hyperliquid.xyz/info
+request_gap_seconds: 0.2
+info_timeout_seconds: 20
+max_pages: 15
+page_pause_seconds: 0.5

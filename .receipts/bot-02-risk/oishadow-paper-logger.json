@@ -1,0 +1,71 @@
+{
+  "task_id": "oishadow-paper-logger",
+  "bot": "bot-02-risk",
+  "branch": "cursor/bot-02-risk-oishadow-ae6a",
+  "approved_by": "pending-human-review",
+  "status": "Not approved. Pending human review.",
+  "purpose": "Add a separate paper-only oishadow logger. It does not import hlpaper or pumpgrok and it has no order path.",
+  "rollback_plan": "Revert the merge commit. The change adds oishadow/ and one ownership rule. It does not alter the desk runtime or hlpaper. The sqlite files under oishadow/var are gitignored.",
+  "commands": [
+    {
+      "cmd": "/tmp/oq/bin/ruff check oishadow && /tmp/oq/bin/ruff format --check oishadow",
+      "exit_code": 0,
+      "id": "ruff",
+      "log": "All checks passed. Format check clean."
+    },
+    {
+      "cmd": "/tmp/oq/bin/mypy --config-file /tmp/oishadow-mypy.ini oishadow --exclude oishadow/tests",
+      "exit_code": 0,
+      "id": "mypy",
+      "log": "Success: no issues found in 13 source files. Strict mode, root pydantic plugin not loaded."
+    },
+    {
+      "cmd": "cd /workspace && /tmp/oq/bin/python -m pytest oishadow/tests -q -p no:cacheprovider --override-ini=addopts= --tb=line",
+      "exit_code": 0,
+      "id": "pytest",
+      "log": "28 passed. Parser, buckets, tiers, cap skip, exit release, flat log, funding sign, idempotent rerun, live mode exit 3."
+    },
+    {
+      "cmd": "cd /workspace && /tmp/oq/bin/python -m oishadow replay --csv /home/ubuntu/.cursor/projects/workspace/uploads/oi_alerts_2026-12-14_4ab9.csv",
+      "exit_code": 0,
+      "id": "replay",
+      "log": "config 2026-12-14.2. hl_mapped 875. fade_green 24h n 518 median gross +474.6 net_fund_med +416.2 tier_pnl 3336.92 flat_pnl 12933.86 n_skip 457. book_equity_4h 12038.21 book_equity_24h 14534.96. cont_red 24h n 85 median +456.7 mean +585.3 hit 65.9."
+    },
+    {
+      "cmd": "git diff --stat main -- hlpaper",
+      "exit_code": 0,
+      "id": "hlpaper-diff",
+      "log": "No output. No path under hlpaper/ differs from main."
+    }
+  ],
+  "claims": [
+    {
+      "claim": "ruff check and format check on oishadow exited 0.",
+      "evidence_command_index": 0
+    },
+    {
+      "claim": "The mypy run on the oishadow package exited 0.",
+      "evidence_command_index": 1
+    },
+    {
+      "claim": "The oishadow pytest suite exited 0.",
+      "evidence_command_index": 2
+    },
+    {
+      "claim": "Replay of the 2026-12-14 alerts csv exited 0 and wrote the shadow report.",
+      "evidence_command_index": 3
+    },
+    {
+      "claim": "git diff --stat main -- hlpaper produced no output.",
+      "evidence_command_index": 4
+    }
+  ],
+  "unverified": [
+    "The systemd user unit was not installed and was not started.",
+    "The package was not deployed.",
+    "A forward poll of t.me/s/oi_detector was not run; replay used the historical csv and unit tests used HTML fixtures.",
+    "The cross-coin median adjustment from the forward-return study was not recomputed. The report states that the published medians are market-excess.",
+    "PumpGrok make test, the coverage gate, pda.py sign, and the existing hlpaper receipt files were not re-run. Those failures are pre-existing and this change does not edit those paths.",
+    "Quality gate G-1 on a pull request checks out ownership.yaml from the base ref. Until the oishadow/** rule in this change is on main, oishadow/deploy/oishadow.service is unowned and oishadow/README.md matches the bare README.md rule owned by bot-00-chief."
+  ]
+}

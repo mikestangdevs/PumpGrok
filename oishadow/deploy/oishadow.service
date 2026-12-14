@@ -1,0 +1,14 @@
+[Unit]
+Description=oishadow paper-only open-interest shadow log (no live trading)
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/crypto-bot/oishadow-run/src-repo
+Environment=PYTHONUNBUFFERED=1
+ExecStart=%h/crypto-bot/oishadow-run/src-repo/.venv/bin/python -m oishadow run --mode paper
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target
