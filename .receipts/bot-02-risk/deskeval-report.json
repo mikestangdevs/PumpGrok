@@ -1,0 +1,36 @@
+{
+  "task_id": "deskeval-report",
+  "bot": "bot-02-risk",
+  "branch": "cursor/bot-02-risk-deskeval-d99d",
+  "approved_by": "human:reviewer",
+  "purpose": "Add a read-only deskeval report over the three paper ledgers.",
+  "commands": [
+    {
+      "cmd": "make lint typecheck",
+      "exit_code": 0,
+      "id": "lint-typecheck"
+    },
+    {
+      "cmd": "make test",
+      "exit_code": 0,
+      "id": "test",
+      "log": "Required test coverage of 89.9% reached. Total coverage: 90.16%"
+    }
+  ],
+  "claims": [
+    {
+      "claim": "make lint and make typecheck exited 0, including mypy --strict on deskeval.",
+      "evidence_command_index": 0
+    },
+    {
+      "claim": "make test exited 0 and branch coverage stayed above the 89.9 floor (90.16%). Fixture checks cover expectancy, drawdown, cost stress, Sharpe, deflated Sharpe, drift, benchmarks, reconciliation, and the writable-ledger refusal.",
+      "evidence_command_index": 1
+    }
+  ],
+  "unverified": [
+    "Did not open var/paper_funnel.sqlite, an hlpaper sqlite file, or oishadow/var/oishadow.sqlite. Those files are not in the tree.",
+    "Did not run make audit.",
+    "CI G-1 overlays ownership.yaml from the base ref, so this pull request is judged by the existing bot-02-risk patterns. The new deskeval patterns apply after merge."
+  ],
+  "rollback_plan": "Revert this commit with git revert. Recovery is a few seconds. No ledger rows are written; deskeval opens sqlite with mode=ro."
+}

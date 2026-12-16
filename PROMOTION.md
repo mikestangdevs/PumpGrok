@@ -14,6 +14,8 @@ All of these have to be true on `var/paper_funnel.sqlite`, read with `pumpgrok p
 
 The 15 percent figure matches the desk LiveGate floor in `src/pumpgrok/config/promotion_thresholds.toml`. The trade count here is 100, which is stricter than that file's 50. Positive expectancy is the funnel's own bar. None of these numbers promote the process by themselves. A human reads the report and decides.
 
+`python -m deskeval report` prints expectancy, a trial-deflated Sharpe, cost stress, drift, benchmarks, and journal reconciliation for review. Only the five bar conditions above gate promotion.
+
 ## Retire and config freeze
 
 Docs only. The report prints the metric. It does not delete a book, edit the threshold file, or turn live mode on.
