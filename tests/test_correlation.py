@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from pumpgrok.core.correlation import is_child_span, root_of
+from pumpgrok.core.correlation import child_span, is_child_span, root_of
 from pumpgrok.core.idempotency import derive_idempotency_key
 from pumpgrok.core.ids import (
     ULID_RE,
@@ -79,6 +79,16 @@ def test_correlation_id_chain(tmp_path: Path, root_handlers: None) -> None:
     rows = store._db.execute("SELECT correlation_id FROM events ORDER BY seq").fetchall()
     assert [row[0] for row in rows] == spans
     store.close()
+
+
+def test_child_span_uses_the_root_and_rejects_a_zero_counter() -> None:
+    assert str(child_span("01ARZ3NDEKTSV4RRFFQ69G5FAV.4", 2)) == "01ARZ3NDEKTSV4RRFFQ69G5FAV.2"
+    assert is_child_span("01ARZ3NDEKTSV4RRFFQ69G5FAV.2")
+    assert not is_child_span(".2")
+    assert not is_child_span("01ARZ3NDEKTSV4RRFFQ69G5FAV.")
+    assert not is_child_span("01ARZ3NDEKTSV4RRFFQ69G5FAV.n")
+    with pytest.raises(ValueError, match="span counter"):
+        child_span("01ARZ3NDEKTSV4RRFFQ69G5FAV", 0)
 
 
 def test_unbound_log_has_null_correlation(root_handlers: None) -> None:

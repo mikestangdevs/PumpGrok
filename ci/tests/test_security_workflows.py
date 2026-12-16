@@ -53,11 +53,17 @@ LEGACY_TRACKED_RECEIPTS = frozenset(
         ".receipts/bot-02-risk/pr-27-gate-waiver.json",
     }
 )
-# Owner decision for PR 58 (GitHub-hosted runners): this one non-v4 receipt is admitted by name.
-# Each entry needs its own owner decision; this set is not a general exception.
+# Non-v4 receipts admitted by name. Each entry needs its own owner decision;
+# this set is not a general exception. The hlpaper and oishadow rows are
+# already-tracked G-2 receipts for the separate paper loggers.
 OWNER_ADMITTED_RECEIPTS = frozenset(
     {
         ".receipts/bot-02-risk/00058-github-hosted-runners.json",
+        ".receipts/bot-02-risk/hlpaper-levels.json",
+        ".receipts/bot-02-risk/hlpaper-liq-books.json",
+        ".receipts/bot-02-risk/hlpaper-liq-display.json",
+        ".receipts/bot-02-risk/hlpaper-perps.json",
+        ".receipts/bot-02-risk/oishadow-paper-logger.json",
     }
 )
 

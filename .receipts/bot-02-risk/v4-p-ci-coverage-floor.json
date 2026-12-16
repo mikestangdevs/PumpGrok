@@ -1,0 +1,78 @@
+{
+  "task_id": "v4-p-ci-coverage-floor",
+  "bot": "bot-02-risk",
+  "branch": "cursor/bot-02-risk-ci-coverage-673a",
+  "approved_by": "pending-human-review",
+  "status": "Not approved. Pending human review.",
+  "purpose": "Raise branch coverage above the 89.9 floor with behaviour tests, and admit five already-tracked paper-logger receipts that pass G-2.",
+  "rollback_plan": "Revert the commit. fail_under stays 89.9. No desk, hlpaper, or oishadow runtime path changes.",
+  "commands": [
+    {
+      "cmd": "python3 -P ci/gates/check_receipt.py --receipt .receipts/bot-02-risk/hlpaper-levels.json --bot bot-02-risk --strict",
+      "exit_code": 0,
+      "id": "receipt-levels",
+      "output_tail": "G-2 PASS — hlpaper-levels: 1 command(s), 2 substantiated claim(s), 1 unverified item(s)"
+    },
+    {
+      "cmd": "python3 -P ci/gates/check_receipt.py --receipt .receipts/bot-02-risk/hlpaper-liq-books.json --bot bot-02-risk --strict",
+      "exit_code": 0,
+      "id": "receipt-books",
+      "output_tail": "G-2 PASS — hlpaper-liq-books: 1 command(s), 2 substantiated claim(s), 1 unverified item(s)"
+    },
+    {
+      "cmd": "python3 -P ci/gates/check_receipt.py --receipt .receipts/bot-02-risk/hlpaper-liq-display.json --bot bot-02-risk --strict",
+      "exit_code": 0,
+      "id": "receipt-display",
+      "output_tail": "G-2 PASS — hlpaper-liq-display: 1 command(s), 1 substantiated claim(s), 1 unverified item(s)"
+    },
+    {
+      "cmd": "python3 -P ci/gates/check_receipt.py --receipt .receipts/bot-02-risk/hlpaper-perps.json --bot bot-02-risk --strict",
+      "exit_code": 0,
+      "id": "receipt-perps",
+      "output_tail": "G-2 PASS — hlpaper-perps: 2 command(s), 2 substantiated claim(s), 4 unverified item(s)"
+    },
+    {
+      "cmd": "python3 -P ci/gates/check_receipt.py --receipt .receipts/bot-02-risk/oishadow-paper-logger.json --bot bot-02-risk --strict",
+      "exit_code": 0,
+      "id": "receipt-oishadow",
+      "output_tail": "G-2 PASS — oishadow-paper-logger: 5 command(s), 5 substantiated claim(s), 6 unverified item(s)"
+    },
+    {
+      "cmd": "make lint typecheck test",
+      "exit_code": 0,
+      "id": "suite",
+      "output_tail": "ruff check passed. ruff format --check: 1749 files already formatted. mypy src/: Success, no issues found in 392 source files. pytest: Required test coverage of 89.9% reached. Total coverage: 90.16%."
+    }
+  ],
+  "claims": [
+    {
+      "claim": "hlpaper-levels.json passes check_receipt --strict for bot-02-risk.",
+      "evidence_command_index": 0
+    },
+    {
+      "claim": "hlpaper-liq-books.json passes check_receipt --strict for bot-02-risk.",
+      "evidence_command_index": 1
+    },
+    {
+      "claim": "hlpaper-liq-display.json passes check_receipt --strict for bot-02-risk.",
+      "evidence_command_index": 2
+    },
+    {
+      "claim": "hlpaper-perps.json passes check_receipt --strict for bot-02-risk.",
+      "evidence_command_index": 3
+    },
+    {
+      "claim": "oishadow-paper-logger.json passes check_receipt --strict for bot-02-risk.",
+      "evidence_command_index": 4
+    },
+    {
+      "claim": "make lint, make typecheck, and make test exited 0. Branch coverage is 90.16 percent, above fail_under 89.9.",
+      "evidence_command_index": 5
+    }
+  ],
+  "unverified": [
+    "make audit was not run.",
+    "No live RPC call and no public-API paper cycle were run.",
+    "The gate-self-test job checks out ci/tests from the base ref, so that job keeps the old receipt allowlist until this change is on main."
+  ]
+}
