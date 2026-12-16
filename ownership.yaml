@@ -470,7 +470,7 @@ ownership:
     owner: bot-02-risk
 
   # --- deskeval: read-only paper evaluation. No trading path, no ledger writes.
-  - pattern: "deskeval/**"
+  - pattern: "src/deskeval/**"
     owner: bot-02-risk
   - pattern: "tests/desk_eval/**"
     owner: bot-02-risk

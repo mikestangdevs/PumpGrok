@@ -25,9 +25,8 @@ fmt: sync        ## ruff format (writes files; never run by a hook)
 	$(UV) run ruff format .
 	$(UV) run ruff check --fix .
 
-typecheck: sync  ## mypy --strict on src/ and the read-only deskeval package
+typecheck: sync  ## mypy --strict on src/
 	$(UV) run mypy src/
-	$(UV) run mypy deskeval
 	$(if $(SERVICE_SRC),$(UV) run mypy $(SERVICE_SRC),echo "services: services/desk-signer/src absent; service typecheck skipped")
 
 test: sync       ## fast suite with branch coverage; the floor is pyproject fail_under (soak excluded)
