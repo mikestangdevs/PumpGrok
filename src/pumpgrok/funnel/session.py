@@ -817,11 +817,28 @@ def _store_judgements(ledger: Ledger, judgements: list[Judgement], ts: str, now_
 
 
 def _halted(ledger: Ledger, positions: list[Position], cfg: FunnelConfig, day: str) -> bool:
+    """Baseline day halt. Unrealized pnl can trip it, and the trip latches.
+
+    A recovery later the same UTC day does not clear the flag. The next bot
+    day is a new ``day`` string, so the latch does not apply and the total
+    is computed again.
+    """
+    latched = ledger.day_halt_latched(cfg.config_version, day)
     baseline = [pos for pos in positions if is_baseline_position(cfg, pos)]
     total = ledger.realized_on(day) + sum(
         (unrealized_pnl(pos, cfg) for pos in baseline), start=Decimal(0)
     )
-    return loss_limit_hit(total, cfg)
+    tripped = latched or loss_limit_hit(total, cfg)
+    ledger.save_sleeve_book(
+        config_version=cfg.config_version,
+        sleeve_id="s0",
+        equity=cfg.paper_equity_usd,
+        realized=ledger.realized_on(day),
+        day=day,
+        day_pnl=ledger.realized_on(day),
+        halted=tripped,
+    )
+    return tripped
 
 
 def _due(ledger: Ledger, cfg: FunnelConfig, mint: str, now_ms: int) -> bool:

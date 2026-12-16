@@ -439,6 +439,13 @@ def _halted(
     positions: list[Position],
     day: str,
 ) -> bool:
+    """Sleeve day halt. A trip latches until the next UTC day.
+
+    Realized loss past the cap stays tripped on its own. Unrealized loss can
+    trip it too, and a later recovery the same day does not clear the row.
+    """
+    if ledger.day_halt_latched(version, day):
+        return True
     realized = ledger.realized_for(day, version)
     if loss_limit_hit(realized, cfg):
         return True

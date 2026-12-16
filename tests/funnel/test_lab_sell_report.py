@@ -87,11 +87,59 @@ def test_concentration_flags_a_result_that_needs_the_best_trade() -> None:
     stats = concentration([Decimal("30"), Decimal("-5"), Decimal("-5"), Decimal("-5")])
     assert stats["expectancy"] == Decimal("15") / 4
     assert stats["without_best"] == Decimal("-5")
+    assert stats["without_top3_winners"] == Decimal("-5")
     assert stats["flag_best"] is True
     assert stats["median"] == Decimal("-5")
     quiet = concentration([Decimal("2"), Decimal("2"), Decimal("2"), Decimal("2")])
     assert quiet["flag_best"] is False
     assert quiet["flag_best_3"] is False
+    assert quiet["without_top3_winners"] == Decimal("2")
+    trimmed = concentration(
+        [Decimal("10"), Decimal("9"), Decimal("8"), Decimal("1"), Decimal("-4")]
+    )
+    assert trimmed["without_top3_winners"] == Decimal("-1.5")
+
+
+def _closed_book(path: Path, pnls: list[Decimal]) -> str:
+    cfg = replace(
+        load_funnel_config(),
+        ledger_path=path,
+        kill_switch_file=path.parent / "KILLSWITCH",
+    )
+    ledger = Ledger(
+        cfg.ledger_path,
+        config_version=cfg.config_version,
+        count_versions=cfg.count_versions,
+    )
+    try:
+        for index, pnl in enumerate(pnls):
+            pos, _buy = open_position(
+                _facts(mint=f"{index:032d}"[:32]),
+                cfg,
+                position_id=f"p{index:06d}",
+                ts="2026-12-16T00:00:00Z",
+                epoch_ms=1_000 + index,
+            )
+            pos.status = "closed"
+            pos.closed_ts = "2026-12-16T01:00:00Z"
+            pos.tokens_remaining = Decimal(0)
+            pos.realized_pnl_usd = pnl
+            ledger.save_position(pos)
+    finally:
+        ledger.close()
+    return render_report(cfg)
+
+
+def test_go_live_bar_flags_a_book_that_needs_its_top_winners(tmp_path: Path) -> None:
+    bad = _closed_book(tmp_path / "bad.sqlite", [Decimal("100")] * 3 + [Decimal("-10")] * 47)
+    failed = next(row for row in bad.splitlines() if "expectancy_without_top3_winners:" in row)
+    assert failed.endswith(" fail")
+    assert "retire candidate: yes" in bad
+    assert "live_trading: off" in bad
+    good = _closed_book(tmp_path / "good.sqlite", [Decimal("1")] * 50)
+    passed = next(row for row in good.splitlines() if "expectancy_without_top3_winners:" in row)
+    assert passed.endswith(" pass")
+    assert "retire candidate: no" in good
 
 
 def test_sellability_rejects_impact_route_errors_and_token2022() -> None:

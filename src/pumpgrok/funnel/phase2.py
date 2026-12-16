@@ -1,4 +1,4 @@
-"""S4 and S5 scaffolds. Both stay off until S3 has a calibrated sample.
+"""S4 and S5 scaffolds. Both stay off. S3 is retired and does not log.
 
 S4 would enter with the S2 pullback and the S1 ladder only after organic
 caller breadth, a shadow judge take at or above the cutoff, and a budget

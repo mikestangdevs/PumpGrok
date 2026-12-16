@@ -47,7 +47,7 @@ def _on_curve(point: bytes) -> bool:
     if len(point) != 32:
         return False
     y_full = int.from_bytes(point, "little")
-    sign = (y_full >> 255) & 1
+    parity = (y_full >> 255) & 1
     y = y_full & ((1 << 255) - 1)
     if y >= _P:
         return False
@@ -56,7 +56,7 @@ def _on_curve(point: bytes) -> bool:
     v = (_D * y2 + 1) % _P
     x2 = u * pow(v, _P - 2, _P) % _P
     if x2 == 0:
-        return sign == 0
+        return parity == 0
     if pow(x2, (_P - 1) // 2, _P) != 1:
         return False
     x = pow(x2, (_P + 3) // 8, _P)
@@ -64,7 +64,7 @@ def _on_curve(point: bytes) -> bool:
         x = x * _I % _P
     if (x * x - x2) % _P != 0:
         return False
-    if (x & 1) != sign:
+    if (x & 1) != parity:
         x = _P - x
     return True
 

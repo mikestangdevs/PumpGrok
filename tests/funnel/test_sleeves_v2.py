@@ -62,6 +62,14 @@ def _cfg(tmp_path: Path):
     )
 
 
+def _enable(cfg, *sleeve_ids: str):
+    sleeves = tuple(
+        replace(item, enabled=True) if item.sleeve_id in sleeve_ids else item
+        for item in cfg.sleeves
+    )
+    return replace(cfg, sleeves=sleeves)
+
+
 def _facts(**overrides: object) -> TokenFacts:
     base: dict[str, object] = {
         "mint": _MINT,
@@ -100,17 +108,19 @@ def _pos(cfg, *, opened_ms: int = 0):
 
 def test_packaged_sleeves_leave_the_baseline_gates_alone() -> None:
     cfg = load_funnel_config()
-    assert cfg.config_version == "2026-12-10-fast-rug"
+    assert cfg.config_version == "2026-12-16-halt-latch"
     assert cfg.max_top10_holder_pct == Decimal("30")
     assert cfg.min_quote_reserve_sol == Decimal("70")
     assert cfg.min_entry_liquidity_usd == Decimal("8000")
     assert cfg.min_volume_m5_usd == Decimal("3000")
     assert cfg.reject_danger_risks is True
     assert cfg.judge_enabled is False
-    assert cfg.judge_shadow is True
+    assert cfg.judge_shadow is False
     by_id = {item.sleeve_id: item for item in cfg.sleeves}
     assert by_id["s1"].enabled and by_id["s1"].config_version == "2026-12-12-s1-exits-v2"
+    assert by_id["s2"].enabled is False
     assert by_id["s2"].entry == "pullback" and by_id["s2"].exits == "s1"
+    assert by_id["s3"].enabled is False
     assert by_id["s3"].entry == "shadow"
     assert by_id["s4"].enabled is False
     assert by_id["s5"].enabled is False
@@ -294,7 +304,7 @@ def test_pullback_enters_only_inside_the_band_with_flat_liquidity() -> None:
 
 @pytest.mark.asyncio
 async def test_s2_watch_expires_or_enters_without_touching_s0(tmp_path: Path) -> None:
-    cfg = _cfg(tmp_path)
+    cfg = _enable(_cfg(tmp_path), "s2")
     facts = _facts()
     pos, trade = open_position(facts, cfg, position_id="p000001", ts="t", epoch_ms=1_000)
     ledger = Ledger(
@@ -567,7 +577,7 @@ def test_phase2_gates_stay_off_until_enabled() -> None:
 
 def test_sleeve_report_s0_ignores_legacy_count_versions(tmp_path: Path) -> None:
     cfg = _cfg(tmp_path)
-    assert cfg.config_version == "2026-12-10-fast-rug"
+    assert cfg.config_version == "2026-12-16-halt-latch"
     assert "2026-12-05-paper" in cfg.count_versions
     assert "2026-12-06-paper-measure" in cfg.count_versions
     day = 86_400_000
@@ -652,6 +662,9 @@ def test_promotion_bar_requires_the_full_head_to_head(tmp_path: Path) -> None:
     text = render_report(cfg)
     assert "live_trading: off" in text
     assert "2026-12-12-s1-exits-v2" in text
+    assert "go-live bar:" in text
+    assert "expectancy_without_top3_winners:" in text
+    assert "retire candidate: no" in text
 
 
 def _closed(  # type: ignore[no-untyped-def]

@@ -99,11 +99,12 @@ def test_packaged_thresholds_match_the_stated_gates() -> None:
     assert weights["BAY BAY"] == Decimal(0)
     assert weights["Kamello"] == Decimal(0)
     assert cfg.signal_min_calls == 30
-    assert cfg.config_version == "2026-12-10-fast-rug"
+    assert cfg.config_version == "2026-12-16-halt-latch"
     assert cfg.count_versions == (
         "2026-12-05-paper",
         "2026-12-06-paper-measure",
         "2026-12-10-fast-rug",
+        "2026-12-16-halt-latch",
     )
     assert cfg.fast_rug_window_seconds == 180
     assert cfg.fast_rug_poll_seconds == 5

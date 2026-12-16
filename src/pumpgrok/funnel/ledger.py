@@ -830,6 +830,24 @@ class Ledger:
         )
         self._conn().commit()
 
+    def day_halt_latched(self, version: str, day: str) -> bool:
+        """True when this book already halted on this UTC day.
+
+        The row is one per config version. A different ``day`` is the next
+        bot day, so yesterday's flag does not carry over.
+        """
+        row = (
+            self._conn()
+            .execute(
+                "SELECT day, halted FROM sleeve_books WHERE config_version = ?",
+                (version,),
+            )
+            .fetchone()
+        )
+        if row is None:
+            return False
+        return str(row["day"]) == day and int(row["halted"]) == 1
+
     def position_mark_path(self, position_id: str) -> list[tuple[int, Decimal]]:
         """Prices from ``position_marks`` only. Lab ``forward_marks`` are omitted."""
         rows = self._conn().execute(
