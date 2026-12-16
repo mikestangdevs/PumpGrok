@@ -502,8 +502,8 @@ def _sleeves(root: dict[str, object], baseline: str) -> tuple[Sleeve, ...]:
 def _default_sleeves() -> tuple[Sleeve, ...]:
     return (
         Sleeve("s1", "2026-12-12-s1-exits-v2", True, "immediate", "s1"),
-        Sleeve("s2", "2026-12-12-s2-pullback-entry", True, "pullback", "s1"),
-        Sleeve("s3", "2026-12-12-s3-ct-shadow", True, "shadow", "none"),
+        Sleeve("s2", "2026-12-12-s2-pullback-entry", False, "pullback", "s1"),
+        Sleeve("s3", "2026-12-12-s3-ct-shadow", False, "shadow", "none"),
         Sleeve("s4", "2026-12-12-s4-ct-gated", False, "ct_gated", "s1"),
         Sleeve("s5", "2026-12-12-s5-smart-wallet", False, "smart_tiebreak", "s1"),
     )

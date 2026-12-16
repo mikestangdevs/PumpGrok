@@ -1,0 +1,50 @@
+{
+  "task_id": "v4-p-paper-halt-latch",
+  "bot": "bot-02-risk",
+  "branch": "cursor/bot-02-risk-paper-halt-latch-613a",
+  "approved_by": "human:operator",
+  "commands": [
+    {
+      "cmd": "make lint",
+      "exit_code": 0,
+      "output_tail": "All checks passed. 1737 files already formatted."
+    },
+    {
+      "cmd": "make typecheck",
+      "exit_code": 0,
+      "output_tail": "Success: no issues found in 392 source files"
+    },
+    {
+      "cmd": "uv run pytest -q tests/funnel/test_sleeve_halt.py tests/funnel/test_lab_sell_report.py tests/funnel/test_sleeves_v2.py tests/funnel/test_paper_funnel.py tests/funnel/test_filter_fixes.py tests/safety/test_no_signing_outside_live_stub.py tests/safety/test_signer_isolation.py",
+      "exit_code": 0,
+      "output_tail": "passed"
+    },
+    {
+      "cmd": "./scripts/check.sh",
+      "exit_code": 0,
+      "output_tail": "PumpGrok repository structure looks healthy."
+    }
+  ],
+  "claims": [
+    {
+      "claim": "S0 and S1 day halts stay tripped after unrealized pnl recovers and clear on the next UTC day.",
+      "evidence_command_index": 2
+    },
+    {
+      "claim": "The paper report prints expectancy after the top 3 winning trades are removed, and the go-live bar and retire-candidate flag.",
+      "evidence_command_index": 2
+    },
+    {
+      "claim": "Ruff lint and format check pass.",
+      "evidence_command_index": 0
+    },
+    {
+      "claim": "mypy --strict passes on src/.",
+      "evidence_command_index": 1
+    }
+  ],
+  "unverified": [
+    "make test exits 1 on this tree: branch coverage is 88 percent, under fail_under 89.9, and five already-tracked hlpaper and oishadow receipts are outside the receipt allowlist. Those trees were not edited. Main CI is already red for the same head.",
+    "No live network paper session was run."
+  ]
+}

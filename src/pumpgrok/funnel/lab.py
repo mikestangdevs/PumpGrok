@@ -106,6 +106,7 @@ def concentration(pnls: list[Decimal]) -> dict[str, Decimal | int | bool | None]
             "expectancy": None,
             "without_best": None,
             "without_best_3": None,
+            "without_top3_winners": None,
             "best_share": None,
             "median": None,
             "flag_best": False,
@@ -115,6 +116,7 @@ def concentration(pnls: list[Decimal]) -> dict[str, Decimal | int | bool | None]
     expectancy = net / n
     without_best = _without(pnls, 1)
     without_best_3 = _without(pnls, 3)
+    without_top3_winners = _without_top_winners(pnls, 3)
     best = max(pnls)
     share = None if net == 0 else best / net
     ordered = sorted(pnls)
@@ -126,6 +128,7 @@ def concentration(pnls: list[Decimal]) -> dict[str, Decimal | int | bool | None]
         "expectancy": expectancy,
         "without_best": without_best,
         "without_best_3": without_best_3,
+        "without_top3_winners": without_top3_winners,
         "best_share": share,
         "median": median,
         "flag_best": expectancy > 0 and without_best is not None and without_best <= 0,
@@ -149,3 +152,18 @@ def _without(pnls: list[Decimal], drop: int) -> Decimal | None:
     ordered = sorted(pnls, reverse=True)
     rest = ordered[drop:]
     return sum(rest, start=Decimal(0)) / len(rest)
+
+
+def _without_top_winners(pnls: list[Decimal], drop: int) -> Decimal | None:
+    """Mean pnl after the largest winning trades are removed.
+
+    Only pnl above zero is a winning trade. Fewer than ``drop`` winners
+    removes every winner. An empty remainder has no expectancy.
+    """
+    winners = sorted((pnl for pnl in pnls if pnl > 0), reverse=True)
+    rest = list(pnls)
+    for pnl in winners[:drop]:
+        rest.remove(pnl)
+    if not rest:
+        return None
+    return sum(rest, start=Decimal(0)) / Decimal(len(rest))

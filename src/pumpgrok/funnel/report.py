@@ -27,6 +27,11 @@ def render_report(cfg: FunnelConfig, *, day: str | None = None) -> str:
     """Daily and all-time paper numbers. Read-only: a missing file is an empty report."""
     if not cfg.ledger_path.is_file():
         return f"paper funnel ledger: no file yet at {cfg.ledger_path}\n"
+    body = _report_body(cfg, day)
+    return body
+
+
+def _report_body(cfg: FunnelConfig, day: str | None) -> str:
     ledger = _read(cfg)
     try:
         closed = ledger.closed_positions()
@@ -70,6 +75,7 @@ def render_report(cfg: FunnelConfig, *, day: str | None = None) -> str:
     lines.extend(_calibration_lines(cfg.ledger_path, cfg.judge_enabled))
     lines.append("concentration:")
     lines.extend(_concentration_lines(scoped))
+    lines.extend(_go_live_lines(closed, cfg, _paper_days(cfg)))
     lines.append("pnl by exit reason:")
     lines.extend(_grouped_lines([(pos.last_reason, pos.realized_pnl_usd) for pos in scoped]))
     lines.append("pnl by utc hour:")
@@ -200,6 +206,8 @@ def _concentration_lines(closed: list[Position]) -> list[str]:
         f"  expectancy usd: {_fmt_maybe(stats['expectancy'])}",
         f"  expectancy without best usd: {_fmt_maybe(stats['without_best'])}",
         f"  expectancy without best 3 usd: {_fmt_maybe(stats['without_best_3'])}",
+        "  expectancy without top 3 winning trades usd: "
+        f"{_fmt_maybe(stats['without_top3_winners'])}",
         f"  best trade share of net: {_fmt_maybe(stats['best_share'])}",
         f"  median pnl usd: {_fmt_maybe(stats['median'])}",
     ]
@@ -317,6 +325,59 @@ def _horizon_price(path: list[tuple[int, Decimal]], horizon: int) -> Decimal | N
         if stamp == horizon:
             return price
     return None
+
+
+def _paper_days(cfg: FunnelConfig) -> int:
+    ledger = _read(cfg)
+    try:
+        first, last = ledger.version_bounds()
+    finally:
+        ledger.close()
+    if first is None or last is None:
+        return 0
+    return (last - first) // 86_400_000
+
+
+def _go_live_lines(closed: list[Position], cfg: FunnelConfig, days: int) -> list[str]:
+    """The five PROMOTION.md checks, plus the retire-candidate flag.
+
+    Expectancy is mean realized pnl per close after the fill's fees and
+    slippage. The fifth check drops the three largest winning trades first.
+    Live trading stays off either way.
+    """
+    pnls = [pos.realized_pnl_usd for pos in closed]
+    stats = concentration(pnls)
+    expectancy = stats["expectancy"]
+    trimmed = stats["without_top3_winners"]
+    drawdown = _drawdown(pnls, cfg.paper_equity_usd)[1] if pnls else None
+    cap = cfg.paper_equity_usd * Decimal("0.15")
+    checks = (
+        ("days", days >= 14, f"{days}/14"),
+        ("closes", len(closed) >= 100, f"{len(closed)}/100"),
+        (
+            "expectancy",
+            isinstance(expectancy, Decimal) and expectancy > 0,
+            _fmt_maybe(expectancy),
+        ),
+        (
+            "expectancy_without_top3_winners",
+            isinstance(trimmed, Decimal) and trimmed > 0,
+            _fmt_maybe(trimmed),
+        ),
+        (
+            "max_dd_usd",
+            isinstance(drawdown, Decimal) and drawdown < cap,
+            _fmt_maybe(drawdown) if isinstance(drawdown, Decimal) else "n/a",
+        ),
+    )
+    lines = ["go-live bar:"]
+    for name, ok, detail in checks:
+        state = "pass" if ok else "fail"
+        lines.append(f"  {name}: {detail} {state}")
+    retire = len(closed) >= 50 and isinstance(trimmed, Decimal) and trimmed < 0
+    lines.append(f"  retire candidate: {'yes' if retire else 'no'}")
+    lines.append("  live_trading: off")
+    return lines
 
 
 def _fmt_maybe(value: object) -> str:

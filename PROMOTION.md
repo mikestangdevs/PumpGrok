@@ -8,14 +8,23 @@ All of these have to be true on `var/paper_funnel.sqlite`, read with `pumpgrok p
 
 - The paper session has run for at least 14 days. The clock starts at the first ledger row whose `config_version` is listed in `count_versions` in `src/pumpgrok/config/paper_funnel.toml`. `2026-12-06-paper-measure` continues `2026-12-05-paper`, so that paper history keeps counting. A version that is not listed stays in the file and is not counted.
 - At least 100 positions have closed.
-- Expectancy per closed position is positive after the configured fees and slippage, and it stays positive after the best trade is removed and after the best 3 trades are removed. A positive number that exists only because of those trades is not a pass. The report flags that case.
+- Expectancy per closed position is positive after the configured fees and slippage, and it stays positive after the best trade is removed. A positive number that exists only because of that trade is not a pass. The report flags that case.
 - Realized max drawdown is under 15 percent of the configured paper equity (`paper_equity_usd` in `src/pumpgrok/config/paper_funnel.toml`, default 1000 USD, so the dollar cap is 150 USD).
+- Expectancy per closed position, after fees and slippage, is greater than $0 once the book's top 3 winning trades are removed. A winning trade is a close with realized pnl above zero. Fewer than three winners removes every winner. `pumpgrok paper report` prints this as `expectancy without top 3 winning trades usd` and as `expectancy_without_top3_winners` on the go-live bar.
 
 The 15 percent figure matches the desk LiveGate floor in `src/pumpgrok/config/promotion_thresholds.toml`. The trade count here is 100, which is stricter than that file's 50. Positive expectancy is the funnel's own bar. None of these numbers promote the process by themselves. A human reads the report and decides.
 
+## Retire and config freeze
+
+Docs only. The report prints the metric. It does not delete a book, edit the threshold file, or turn live mode on.
+
+- A paper book with 50 or more closes whose expectancy per closed position, after fees and slippage, is below $0 once the top 3 winning trades are removed is a retire candidate. The report prints `retire candidate: yes` in that case. A human decides whether to retire it.
+- After a config change, that config stays frozen for 14 days so the 14-day clock can complete. `config_version` `2026-12-16-halt-latch` is the current freeze. Do not edit `src/pumpgrok/config/paper_funnel.toml` again until that clock has had its 14 days.
+- The desk takes at most 3 rule or config changes per week, across every book.
+
 ## Config versions
 
-`config_version` in `src/pumpgrok/config/paper_funnel.toml` stamps every new ledger row. The 14-day clock and the closed-trade stats count every version in `count_versions`. The measurement tag `2026-12-06-paper-measure` lists `2026-12-05-paper` beside itself, so the 14-day clock and the 100-close tally carry over. A version that is not listed does not count. The lab table still uses only the current `config_version`. The sleeves block's s0 line also uses only the current `config_version`, so a legacy close does not move that line's expectancy, drawdown, quant metrics, or the `beats_s0` check. The 14-day clock and the headline closed-trade stats still pool `count_versions`.
+`config_version` in `src/pumpgrok/config/paper_funnel.toml` stamps every new ledger row. The current stamp is `2026-12-16-halt-latch`. The 14-day clock and the closed-trade stats count every version in `count_versions`, including `2026-12-10-fast-rug`. The measurement tag `2026-12-06-paper-measure` lists `2026-12-05-paper` beside itself, so the 14-day clock and the 100-close tally carry over. A version that is not listed does not count. The lab table still uses only the current `config_version`. The sleeves block's s0 line also uses only the current `config_version`, so a legacy close does not move that line's expectancy, drawdown, quant metrics, or the `beats_s0` check. The 14-day clock and the headline closed-trade stats still pool `count_versions`.
 
 A logged gate or candidate rule is promoted into the config only when at least 30 evaluations were flagged and losers avoided exceed winners missed. A version may change at most 3 rules. The lab table prints `too_thin` below 30 and never edits the config.
 
@@ -28,7 +37,7 @@ That model is not built here. Constraints that stay in force:
 - `pumpgrok run --mode live` and `pumpgrok paper --mode live session` exit 3. The paper session refuses live mode before it opens a socket.
 - Any future signer is a separate process on a separate machine. The desk-signer service already in this tree stays behind the compose `live` profile and is not started by the paper funnel. This change adds no signing code.
 - The wallet is capped at 200 USD, plus SOL for fees. The desk holds no seed and no private key.
-- A daily-loss cap and a kill switch (`PUMPGROK_KILLSWITCH` or `var/desk/KILLSWITCH`) are mandatory. The kill switch flattens paper positions. A daily-loss halt stops new paper entries.
+- A daily-loss cap and a kill switch (`PUMPGROK_KILLSWITCH` or `var/desk/KILLSWITCH`) are mandatory. The kill switch flattens paper positions. A daily-loss halt stops new paper entries and stays on until the next UTC day.
 
 Until the bar above is met and a separate review says the signer may exist, the funnel is paper only.
 

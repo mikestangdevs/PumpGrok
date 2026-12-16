@@ -4,10 +4,16 @@
 [funnel]
 ledger_path = "var/paper_funnel.sqlite"
 kill_switch_file = "var/desk/KILLSWITCH"
-config_version = "2026-12-10-fast-rug"
-# Exit protection tightened. Entry gates, the ticket, and the flat 100 bps
-# fill on profit exits are unchanged. Earlier counted versions stay on the clock.
-count_versions = ["2026-12-05-paper", "2026-12-06-paper-measure", "2026-12-10-fast-rug"]
+config_version = "2026-12-16-halt-latch"
+# Day halt latches for the UTC day. S2 and S3 are retired. Entry gates, the
+# ticket, and the flat 100 bps fill on profit exits are unchanged. Earlier
+# counted versions stay on the clock. This config stays frozen for 14 days.
+count_versions = [
+  "2026-12-05-paper",
+  "2026-12-06-paper-measure",
+  "2026-12-10-fast-rug",
+  "2026-12-16-halt-latch",
+]
 poll_seconds = 15
 # Young positions are re-marked on this cadence for the first minutes.
 fast_rug_window_seconds = 180
@@ -125,6 +131,8 @@ stages = ["1"]
 # They do not change the fixed ticket and they do not open a failed mint.
 # Scores stay at these values until a caller has min_calls_before_rescore
 # logged calls with a forward price. The session does not rewrite this file.
+# signal_calls stays empty: nothing in this process polls Telegram. A row is
+# written only after note_external_call, which needs a configured user session.
 [signals]
 min_calls_before_rescore = 30
 outcome_poll_seconds = 60
@@ -150,9 +158,9 @@ weight = "0"
 name = "Kamello"
 weight = "0"
 
-# Smart-wallet list is empty until the operator fills addresses.
-# gate_enabled false means observations are a tiebreaker weight, not a veto.
-# gate_enabled true requires min_inside listed wallets and none marked selling.
+# Smart-wallet list is empty. No chain feed calls note_smart_wallet, so
+# smart_wallet_hits stays empty. gate_enabled false is not a veto.
+# gate_enabled true would require min_inside listed wallets and none marked selling.
 [smart_wallets]
 gate_enabled = false
 min_inside = 3
@@ -160,10 +168,11 @@ weight_per_wallet = "0.05"
 max_weight = "0.2"
 addresses = []
 
-# Closed questions only. enabled stays false: the shadow path logs and never sizes.
-# deepseek_base_url is the OpenAI-compatible gateway on dgx02 (no key in the URL).
-# provider auto tries that gateway, then the xAI chat endpoint when
-# PUMPGROK_GROK__API_KEY is set. A miss is logged and the funnel keeps going.
+# Closed questions only. enabled stays false. shadow stays false: the paper
+# service has no DeepSeek gateway and no Grok key, so it does not call either.
+# judge_notes stays empty. A later change may arm shadow only with a configured
+# host. Do not put a key in this file.
+# deepseek_base_url is unused while shadow is false.
 # Telegram user-session listening (optional, never fatal) needs:
 #   PUMPGROK_TELEGRAM_API_ID
 #   PUMPGROK_TELEGRAM_API_HASH
@@ -173,7 +182,7 @@ addresses = []
 # and the sleeve flag below. Do not put a key in this file.
 [judge]
 enabled = false
-shadow = true
+shadow = false
 provider = "auto"
 deepseek_base_url = "http://10.20.10.19:8000/v1"
 
@@ -186,8 +195,9 @@ config_version = "2026-12-12-s1-exits-v2"
 entry = "immediate"
 exits = "s1"
 
+# Retired. Zero closes. The pullback code stays in the tree and does not run.
 [sleeves.s2]
-enabled = true
+enabled = false
 config_version = "2026-12-12-s2-pullback-entry"
 entry = "pullback"
 exits = "s1"
@@ -195,13 +205,14 @@ pullback_min = "0.25"
 pullback_max = "0.40"
 pullback_window_seconds = 3600
 
+# Retired. Zero closes. Shadow logging needed a model host that is not configured.
 [sleeves.s3]
-enabled = true
+enabled = false
 config_version = "2026-12-12-s3-ct-shadow"
 entry = "shadow"
 exits = "none"
 
-# Phase 2. Off until S3 has about two weeks of calibrated judge notes.
+# Phase 2. Off. S3 is retired, so there is no judge sample to gate on.
 [sleeves.s4]
 enabled = false
 config_version = "2026-12-12-s4-ct-gated"

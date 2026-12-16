@@ -15,14 +15,14 @@ from pathlib import Path
 import pytest
 
 from pumpgrok.funnel.config import load_funnel_config
-from pumpgrok.funnel.cycle import open_position
+from pumpgrok.funnel.cycle import open_position, unrealized_pnl
 from pumpgrok.funnel.ledger import Ledger
 from pumpgrok.funnel.models import Judgement, Mark, TokenFacts, Trade
 from pumpgrok.funnel.session import _halted, run_once
 from pumpgrok.funnel.signals import ConfigSignal, NullSignal
 from pumpgrok.funnel.sleeve_halt import main as halt_main
 from pumpgrok.funnel.sleeve_runner import advance_sleeves
-from pumpgrok.funnel.sleeves import loss_limit_hit
+from pumpgrok.funnel.sleeves import is_baseline_position, loss_limit_hit
 from pumpgrok.replay.clock import FixtureClock
 
 _S1 = "2026-12-12-s1-exits-v2"
@@ -41,6 +41,14 @@ def _cfg(tmp_path: Path):
         ledger_path=tmp_path / "funnel.sqlite",
         kill_switch_file=tmp_path / "KILLSWITCH",
     )
+
+
+def _enable(cfg, *sleeve_ids: str):
+    sleeves = tuple(
+        replace(item, enabled=True) if item.sleeve_id in sleeve_ids else item
+        for item in cfg.sleeves
+    )
+    return replace(cfg, sleeves=sleeves)
 
 
 def _facts(mint: str, symbol: str = "TEST") -> TokenFacts:
@@ -88,6 +96,8 @@ def _book_loss(
     ts: str,
     mint: str,
     position_id: str,
+    *,
+    trade_version: str | None = None,
 ) -> None:
     """Close a sleeve position the way the session books the sell.
 
@@ -122,7 +132,8 @@ def _book_loss(
             slippage_usd=Decimal("0"),
             pnl_usd=pnl,
             reason="hard_stop",
-        )
+        ),
+        config_version=trade_version,
     )
 
 
@@ -240,7 +251,7 @@ async def test_sleeve_enters_while_the_pool_is_halted(tmp_path: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_pullback_sleeve_enters_past_its_realized_daily_loss(tmp_path: Path) -> None:
-    cfg = _cfg(tmp_path)
+    cfg = _enable(_cfg(tmp_path), "s2")
     clock = FixtureClock(_DAY.timestamp())
     ts = clock.utc_iso()
     ledger = _ledger(cfg)
@@ -361,6 +372,103 @@ async def test_open_loss_halts_before_the_booked_loss_does(tmp_path: Path) -> No
         ledger.close()
 
 
+@pytest.mark.asyncio
+async def test_day_halt_latches_through_a_recovery_until_the_next_utc_day(
+    tmp_path: Path,
+) -> None:
+    """A trip stays on after pnl recovers, and the next UTC day clears it."""
+    cfg = _cfg(tmp_path)
+    day = "2026-12-13T23:33:00.000000Z"
+    nxt = "2026-12-14T00:05:00.000000Z"
+    ledger = _ledger(cfg)
+    _book_loss(ledger, cfg, cfg.config_version, Decimal("-30"), day, _MINT_A, "p000001")
+    held, buy = open_position(
+        _facts(_MINT_B, "OPEN"),
+        cfg,
+        position_id="p000002",
+        ts=day,
+        epoch_ms=1_000,
+    )
+    held.last_price = held.entry_price * Decimal("0.1")
+    ledger.save_position(held)
+    ledger.add_trade(buy)
+    s1_held, s1_buy = open_position(
+        _facts(_MINT_C, "S1"),
+        replace(cfg, config_version=_S1),
+        position_id="p000003",
+        ts=day,
+        epoch_ms=1_100,
+    )
+    s1_held.last_price = s1_held.entry_price * Decimal("0.1")
+    ledger.save_position(s1_held)
+    ledger.add_trade(s1_buy, config_version=_S1)
+    _book_loss(ledger, cfg, _S1, Decimal("-30"), day, "D" * 32, "p000004", trade_version=_S1)
+    fresh = _facts("E" * 32, "NEW")
+    try:
+        assert _halted(ledger, ledger.open_positions(), cfg, day[:10]) is True
+        await advance_sleeves(
+            _Feed({}, {}),
+            ledger,
+            cfg,
+            [Judgement(fresh, True, ("passed",), Decimal(1))],
+            ledger.open_positions(),
+            ts=day,
+            now_ms=2_000,
+            kill=False,
+            signal=ConfigSignal(cfg.callers),
+        )
+        assert _s1_open(ledger) == ["p000003"]
+        assert _book_row(ledger, _S1)[0] == 1
+
+        for pos in ledger.open_positions():
+            pos.last_price = pos.entry_price
+            ledger.save_position(pos)
+        recovered = ledger.open_positions()
+        baseline = [pos for pos in recovered if is_baseline_position(cfg, pos)]
+        live = ledger.realized_on(day[:10]) + sum(
+            (unrealized_pnl(pos, cfg) for pos in baseline), start=Decimal(0)
+        )
+        assert loss_limit_hit(live, cfg) is False
+        s1_live = ledger.realized_for(day[:10], _S1) + sum(
+            (unrealized_pnl(pos, cfg) for pos in recovered if pos.config_version == _S1),
+            start=Decimal(0),
+        )
+        assert loss_limit_hit(s1_live, cfg) is False
+        assert _halted(ledger, recovered, cfg, day[:10]) is True
+        await advance_sleeves(
+            _Feed({}, {}),
+            ledger,
+            cfg,
+            [Judgement(fresh, True, ("passed",), Decimal(1))],
+            recovered,
+            ts=day,
+            now_ms=3_000,
+            kill=False,
+            signal=ConfigSignal(cfg.callers),
+        )
+        assert _s1_open(ledger) == ["p000003"]
+        assert _book_row(ledger, _S1)[0] == 1
+        assert _book_row(ledger, cfg.config_version)[0] == 1
+
+        assert _halted(ledger, recovered, cfg, nxt[:10]) is False
+        await advance_sleeves(
+            _Feed({}, {}),
+            ledger,
+            cfg,
+            [Judgement(fresh, True, ("passed",), Decimal(1))],
+            recovered,
+            ts=nxt,
+            now_ms=4_000,
+            kill=False,
+            signal=ConfigSignal(cfg.callers),
+        )
+        assert len(_s1_open(ledger)) == 2
+        assert _book_row(ledger, _S1)[0] == 0
+        assert _book_row(ledger, cfg.config_version)[0] == 0
+    finally:
+        ledger.close()
+
+
 def test_backfill_sets_the_sleeve_halt_from_booked_sells(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -373,7 +481,8 @@ def test_backfill_sets_the_sleeve_halt_from_booked_sells(
     captured = capsys.readouterr()
     assert code == 0
     assert f"s1 {_S1} day_pnl=-336.50 halted=1" in captured.out
-    assert "s2 " in captured.out and "halted=0" in captured.out
+    assert "s2 " not in captured.out
+    assert "s3 " not in captured.out
     again = _ledger(cfg)
     try:
         halted, day_pnl = _book_row(again, _S1)
